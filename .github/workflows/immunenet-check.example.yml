@@ -1,0 +1,97 @@
+# Example only: copy to .github/workflows/immunenet-check.yml on the repository
+# and configure the job as a required status check where branch settings allow.
+#
+# Trust model:
+# - `pull_request` (not `pull_request_target`) so fork PRs get a read-only token and no secrets.
+# - The lock file and the ImmuneNet CLI come from the trusted base commit.
+# - Only the PR head is checked out as the target repository under test.
+# - Exit codes follow docs/CHECKS.md: 0 pass, 1 confirmed violation, 2 denied or
+#   inconclusive, 3 invalid lock, repository revision, or runner setup.
+
+name: ImmuneNet check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  immunenet-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      IMMUNENET_LOCK_PATH: .immunenet/immunenet.lock.json
+    steps:
+      - name: Check out trusted base commit (CLI and approved lock)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Check out PR head (target under test)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: target
+          # Changed mode needs the base commit in the target's history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js from the trusted base
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: trusted/.node-version
+
+      - name: Install trusted CLI dependencies
+        working-directory: trusted
+        run: npm ci --ignore-scripts
+
+      - name: Build the reviewed runner image for the PR revision
+        working-directory: target
+        # The image ID must equal the imageId approved in the trusted lock.
+        # The label binds the image to the exact target commit.
+        run: |
+          docker build \
+            -f packages/runner/Dockerfile \
+            --label "org.immunenet.source.revision=${HEAD_SHA}" \
+            -t immunenet-runner:pr .
+
+      - name: Run ImmuneNet check
+        env:
+          TRUSTED_DIR: ${{ github.workspace }}/trusted
+          TARGET_DIR: ${{ github.workspace }}/target
+          RESULT_FILE: ${{ runner.temp }}/immunenet-check.json
+        run: |
+          set +e
+          (
+            cd "$TRUSTED_DIR" && npm exec --offline -- immunenet check \
+              --lock "$TRUSTED_DIR/$IMMUNENET_LOCK_PATH" \
+              --repo "$TARGET_DIR" \
+              --revision "$HEAD_SHA" \
+              --changed \
+              --base "$BASE_SHA" \
+              --json
+          ) > "$RESULT_FILE"
+          status=$?
+          set -e
+          # The JSON output is redacted by the CLI; it is safe for the job log.
+          cat "$RESULT_FILE"
+          case "$status" in
+            0) echo "::notice::ImmuneNet: required selected checks passed or had no affected paths" ;;
+            1) echo "::error::ImmuneNet: a required check confirmed a behavioral violation" ;;
+            2) echo "::error::ImmuneNet: a required check was denied or inconclusive" ;;
+            3) echo "::error::ImmuneNet: the lock, repository revision, or runner setup is invalid" ;;
+            *) echo "::error::ImmuneNet: unexpected exit code $status"; exit 2 ;;
+          esac
+          exit "$status"
+
+      - name: Run the target's existing suite
+        working-directory: target
+        # Replace with the target repository's own verification command.
+        run: |
+          npm ci --ignore-scripts
+          npm run verify
