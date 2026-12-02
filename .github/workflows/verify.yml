@@ -23,6 +23,8 @@ jobs:
       - run: npm install --global --ignore-scripts npm@12.2.3
       - run: npm ci --include=dev --ignore-scripts
       - run: npm run verify
+      - name: Verify the API and leased worker against PostgreSQL
+        run: node --test apps/api/test/*.test.ts apps/worker/test/*.test.ts
       - name: Verify runner isolation
         run: |
           docker build -f packages/runner/Dockerfile -t immunenet-runner:ci .

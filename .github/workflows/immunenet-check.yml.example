@@ -50,15 +50,11 @@ jobs:
         working-directory: trusted
         run: npm ci --ignore-scripts
 
-      - name: Build the reviewed runner image for the PR revision
-        working-directory: target
-        # The image ID must equal the imageId approved in the trusted lock.
-        # The label binds the image to the exact target commit.
-        run: |
-          docker build \
-            -f packages/runner/Dockerfile \
-            --label "org.immunenet.source.revision=${HEAD_SHA}" \
-            -t immunenet-runner:pr .
+      - name: Load the approved image for the PR revision
+        working-directory: trusted
+        # Supply this archive from your trusted image-build pipeline. Its image
+        # ID must match the lock and its source revision label must match HEAD_SHA.
+        run: docker image load --input .immunenet/approved-runner.tar
 
       - name: Run ImmuneNet check
         env:
