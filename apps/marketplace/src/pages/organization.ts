@@ -211,7 +211,7 @@ export function patchLookupPage(url: URL): Page {
   const body = `<section class="page-heading"><h1>Open a patch</h1><p>Enter the finding ID to review its patch. If the finding has multiple patches, include the exact patch digest.</p></section>
     ${invalidId ? notice("Invalid finding ID", `<p>Finding IDs are UUIDs.</p>`, "error") : ""}
     ${invalidDigest ? notice("Invalid patch digest", `<p>Enter a SHA-256 digest with the <code>sha256:</code> prefix.</p>`, "error") : ""}
-    <form class="lookup-form" action="/patches" method="get" role="search">
+    <form class="lookup-form patch-lookup" action="/patches" method="get" role="search">
       <label>Finding ID<input name="id" value="${escapeHtml(raw)}" required autocomplete="off" spellcheck="false"></label>
       <label>Patch digest (optional)<input name="digest" value="${escapeHtml(digest)}" pattern="sha256:[a-f0-9]{64}" autocomplete="off" spellcheck="false"></label>
       <button class="button" type="submit">Open patch</button>

@@ -23,6 +23,10 @@ type Lookup =
 
 const levelNames: Record<number, string> = { 2: "Source validated", 3: "Transferred", 4: "Generalized" };
 const placeholder = "sha256:YOUR_DIGEST";
+const apiOrigin = new URL(process.env.IMMUNENET_MARKETPLACE_API_PUBLIC_URL ?? "http://127.0.0.1:4100");
+if (apiOrigin.protocol !== "http:" && apiOrigin.protocol !== "https:") {
+  throw new Error("IMMUNENET_MARKETPLACE_API_PUBLIC_URL must use HTTP or HTTPS");
+}
 
 const steps = [
   { title: "Create a draft", route: "POST /api/v1/versions", scope: "registry:write", detail: "Submit the manifest. The registry returns the digest, and an identical manifest returns the existing digest." },
@@ -77,23 +81,23 @@ function commands(digest: string): string {
   const shown = digestPattern.test(digest) ? digest : placeholder;
   // Steps 1 and 3 are copied from apps/api/README.md. Steps 4 and 5 follow the same API's route table.
   const blocks = [
-    { title: "1. Create a draft", note: "From apps/api/README.md. Use a writer token and replace the manifest placeholder.", command: `curl -X POST http://127.0.0.1:4100/api/v1/versions \\
+    { title: "1. Create a draft", note: "From apps/api/README.md. Use a writer token and replace the manifest placeholder.", command: `curl -X POST ${apiOrigin.origin}/api/v1/versions \\
   -H 'Authorization: Bearer YOUR_TOKEN' \\
   -H 'Idempotency-Key: submit-example-1' \\
   -H 'Content-Type: application/json' \\
   --data-binary '{"manifest": { ... }}'` },
-    { title: "3. Submit for review", note: "From apps/api/README.md. Only a draft can move to pending_review.", command: `curl -X POST http://127.0.0.1:4100/api/v1/versions/${shown}/transitions \\
+    { title: "3. Submit for review", note: "From apps/api/README.md. Only a draft can move to pending_review.", command: `curl -X POST ${apiOrigin.origin}/api/v1/versions/${shown}/transitions \\
   -H 'Authorization: Bearer YOUR_TOKEN' \\
   -H 'Idempotency-Key: review-example-1' \\
   -H 'If-Match: "${shown}"' \\
   -H 'Content-Type: application/json' \\
   --data '{"to":"pending_review","reason":"Ready for qualification review"}'` },
-    { title: "4. Approve as a reviewer", note: "Use a reviewer or admin token from a different user than the publisher. The approval expires within seven days.", command: `curl -X POST http://127.0.0.1:4100/api/v1/approvals \\
+    { title: "4. Approve as a reviewer", note: "Use a reviewer or admin token from a different user than the publisher. The approval expires within seven days.", command: `curl -X POST ${apiOrigin.origin}/api/v1/approvals \\
   -H 'Authorization: Bearer REVIEWER_TOKEN' \\
   -H 'Idempotency-Key: approve-example-1' \\
   -H 'Content-Type: application/json' \\
   --data '{"actorId":"PUBLISHER_USER_UUID","action":"publish","target":"${shown}","expiresAt":"EXPIRES_AT_ISO_8601"}'` },
-    { title: "5. Publish", note: "Use the publisher's token with the approvalId returned in step 4. Publication needs Level 2 or higher.", command: `curl -X POST http://127.0.0.1:4100/api/v1/versions/${shown}/transitions \\
+    { title: "5. Publish", note: "Use the publisher's token with the approvalId returned in step 4. Publication needs Level 2 or higher.", command: `curl -X POST ${apiOrigin.origin}/api/v1/versions/${shown}/transitions \\
   -H 'Authorization: Bearer PUBLISHER_TOKEN' \\
   -H 'Idempotency-Key: publish-example-1' \\
   -H 'If-Match: "${shown}"' \\
@@ -116,7 +120,7 @@ function wizardBody(digest: string, lookup: Lookup): string {
     </section>
     <div class="wizard-result">${lookupPanel(lookup)}</div>
     <section class="wizard-steps" aria-labelledby="steps-title"><h2 id="steps-title">Lifecycle</h2>${stepList(lookup)}</section>
-    <section class="wizard-commands" aria-labelledby="commands-title"><h2 id="commands-title">Commands</h2><p class="muted">Commands use the README base URL. Replace each uppercase placeholder before running. The browser does not send them.</p>${commands(digest)}</section>`;
+    <section class="wizard-commands" aria-labelledby="commands-title"><h2 id="commands-title">Commands</h2><p class="muted">Replace each uppercase placeholder before running the commands in your terminal.</p>${commands(digest)}</section>`;
 }
 
 export async function publishPage(url: URL): Promise<Page> {

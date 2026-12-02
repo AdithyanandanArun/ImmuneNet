@@ -140,14 +140,16 @@ dd { margin: 0; color: #e0ebef; font-size: .88rem; overflow-wrap: anywhere; }
 .notice-inline { margin: 0; padding: .7rem .9rem; border: 1px solid #6f5c31; border-radius: 8px; background: #382e19; color: #f5dfa6; font-size: .9rem; }
 .notice-inline.error { border-color: #74474a; background: #3b2025; color: #ffd2d3; }
 .notice > .button, .notice > a.button { margin-top: .6rem; }
-.lookup-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .8rem; }
+form.lookup-form[role="search"] { grid-template-columns: minmax(0, 1fr) auto; }
+form.patch-lookup[role="search"] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
 .lookup-form .button { min-width: 9rem; }
 .timeline { display: grid; gap: .9rem; margin: 0; padding: 0; list-style: none; }
 .timeline li { display: grid; gap: .25rem; padding-left: 1rem; border-left: 2px solid #34566a; }
 .timeline time { font-size: .8rem; overflow-wrap: anywhere; }
 .event-action { font-family: var(--mono); font-size: .82rem; overflow-wrap: anywhere; }
 .digest-code { display: block; margin-bottom: .9rem; color: var(--teal); overflow-wrap: anywhere; }
-.lookup-result { display: grid; gap: 1rem; margin-bottom: 1.2rem; }
+.lookup-result { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; margin-bottom: 1.2rem; }
+.lookup-result code { overflow-wrap: anywhere; }
 .lookup-head { display: flex; align-items: start; justify-content: space-between; gap: 1rem; }
 .lookup-head h2 { margin-bottom: 0; }
 .wizard-result { margin-bottom: 2rem; }
@@ -180,7 +182,7 @@ dd { margin: 0; color: #e0ebef; font-size: .88rem; overflow-wrap: anywhere; }
   main { width: min(100% - 1.5rem, 1100px); padding-top: 2.2rem; }
   .filter-panel, .detail-panel { padding: 1rem; }
   form[role="search"], .vaccine-list { grid-template-columns: 1fr; }
-  .lookup-form { grid-template-columns: 1fr; }
+  form.lookup-form[role="search"] { grid-template-columns: minmax(0, 1fr); }
   .lookup-form .button { width: 100%; }
   .query-label { grid-column: auto; }
   form[role="search"] .button { width: 100%; }

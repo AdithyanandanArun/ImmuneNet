@@ -4,6 +4,8 @@ Start the [registry API](../api/README.md), then run `npm run start -w @immunene
 
 Set `IMMUNENET_API_URL` to use a different registry API. `IMMUNENET_MARKETPLACE_PORT` changes the listener port, and `IMMUNENET_MARKETPLACE_HOST` changes its bind address (default `127.0.0.1`). Explore lists qualified releases from the registry. A vaccine detail page shows its contract, controls, evidence summaries, and digest.
 
+Set `IMMUNENET_MARKETPLACE_API_PUBLIC_URL` when publish commands should point to a different client-facing API origin. The writable Compose override uses the published loopback API port.
+
 | Page | What it shows |
 | --- | --- |
 | `/repositories` | Registered repositories, snapshots, vaccine subscriptions, and findings |
