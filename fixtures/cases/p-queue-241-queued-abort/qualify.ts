@@ -7,7 +7,8 @@ import { adapterDigest, runIsolated } from "../../../packages/runner/src/sandbox
 import { digestJson, parseManifest } from "../../../packages/protocol/src/index.ts";
 
 const upstream = process.argv[2];
-assert.ok(upstream, "Usage: node fixtures/cases/p-queue-241-queued-abort/qualify.ts <local p-queue clone>");
+assert.ok(upstream, "Usage: node fixtures/cases/p-queue-241-queued-abort/qualify.ts <local p-queue clone | --reuse-images>");
+const reuseImages = upstream === "--reuse-images";
 const caseDir = import.meta.dirname;
 const manifest = parseManifest(JSON.parse(await readFile(join(caseDir, "vaccine.json"), "utf8")));
 const source = await readFile(join(caseDir, "adapter.mjs"), "utf8");
@@ -16,32 +17,40 @@ const adapter = { source, digest: adapterDigest(source) };
 const fixed = manifest.provenance.fixed_sha;
 assert.ok(fixed);
 
-for (const [revision, expected] of [[manifest.provenance.buggy_sha, "FAIL"], [fixed, "PASS"]] as const) {
+async function buildTarget(repository: string, revision: string, image: string): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "immunenet-p-queue-"));
-  await cp(join(caseDir, "subject"), dir, { recursive: true });
   try {
-    const archive = execFileSync("git", ["-C", upstream, "archive", "--format=tar", revision, "source"]);
+    await cp(join(caseDir, "subject"), dir, { recursive: true });
+    const archive = execFileSync("git", ["-C", repository, "archive", "--format=tar", revision, "source"]);
     execFileSync("tar", ["-x", "-C", dir], { input: archive });
-    const image = `immunenet-p-queue:${revision}`;
     execFileSync("docker", ["build", "--build-arg", `TARGET_SHA=${revision}`, "--tag", image, dir], {
       stdio: ["ignore", "inherit", "inherit"],
     });
-    const imageId = execFileSync("docker", ["image", "inspect", "-f", "{{.Id}}", image], { encoding: "utf8" }).trim();
-    const lockDigest = digestJson(JSON.parse(lock));
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      const evidence = await runIsolated({
-        manifest,
-        reviewedAdapter: adapter,
-        applicability: { decision: "YES", evidence: [manifest.provenance.source_url] },
-        imageId,
-      });
-      assert.ok(evidence.result.controls.every((entry) => entry.assertion?.holds));
-      assert.equal(evidence.result.status, expected);
-      assert.equal(evidence.result.experiment?.assertion?.actual, expected === "FAIL" ? "pending" : "AbortError");
-      console.log(JSON.stringify({ revision, attempt, lockDigest, ...evidence }));
-    }
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const lockDigest = digestJson(JSON.parse(lock));
+for (const [revision, expected] of [[manifest.provenance.buggy_sha, "FAIL"], [fixed, "PASS"]] as const) {
+  const image = `immunenet-p-queue:${revision}`;
+  if (!reuseImages) await buildTarget(upstream, revision, image);
+  const inspect = (format: string, name: string) =>
+    execFileSync("docker", ["image", "inspect", "-f", format, name], { encoding: "utf8" }).trim();
+  const imageId = inspect("{{.Id}}", image);
+  assert.equal(inspect('{{ index .Config.Labels "org.immunenet.source.revision" }}', imageId), revision);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const evidence = await runIsolated({
+      manifest,
+      reviewedAdapter: adapter,
+      applicability: { decision: "YES", evidence: [manifest.provenance.source_url] },
+      imageId,
+    });
+    assert.equal(evidence.result.controls.length, manifest.controls.length);
+    assert.ok(evidence.result.controls.every((entry) => entry.assertion?.holds));
+    assert.equal(evidence.result.status, expected);
+    assert.equal(evidence.result.experiment?.assertion?.actual, expected === "FAIL" ? "pending" : "AbortError");
+    console.log(JSON.stringify({ revision, attempt, lockDigest, ...evidence }));
   }
 }
 console.log("Historical fail/pass qualification verified");

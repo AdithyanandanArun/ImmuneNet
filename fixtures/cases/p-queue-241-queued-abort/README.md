@@ -24,6 +24,8 @@ node fixtures/cases/p-queue-241-queued-abort/qualify.ts /path/to/p-queue
 
 Each revision runs three times. The JSON lines include the checked revision, lock digest, image ID, adapter and manifest digests, assertion, and control trace. The buggy result is `FAIL` with an observed value of `pending`. The repaired upstream revision is `PASS` with an observed value of `AbortError`. These are two revisions of the same source repository.
 
+To repeat the check using the two images from your own earlier run, pass `--reuse-images` in place of the Git clone path. Reuse is for a replay of locally built images with the same subject lockfile.
+
 ### Standalone upstream replay
 
 From an isolated checkout of either pinned revision, install the pinned runtime dependencies without running package scripts, then execute the replay with a pinned `tsx` runner:
