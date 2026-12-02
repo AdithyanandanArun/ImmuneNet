@@ -1,0 +1,15 @@
+{
+  "name": "@immunenet/engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./match": "./src/match/index.ts"
+  },
+  "dependencies": {
+    "@immunenet/indexer": "0.1.0",
+    "@immunenet/inference": "0.1.0",
+    "@immunenet/protocol": "0.1.0"
+  }
+}
