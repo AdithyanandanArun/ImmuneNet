@@ -20,6 +20,40 @@ Set `IMMUNENET_DATABASE_URL` to the reader's connection URL and run `npm run sta
 
 Version detail responses include an ETag for the current representation. The response body includes the canonical manifest digest for local verification.
 
+## Versioned API
+
+Write routes require `Authorization: Bearer <token>` and `Idempotency-Key`. Tokens are provisioned by an operator as SHA-256 hashes in `immunenet.api_tokens`, with a user, organization, and explicit scopes. Authenticated organization reads require the `read` scope. Public registry routes remain public. Configure `IMMUNENET_REGISTRY_SIGNING_KEY_FILE` with an Ed25519 PEM private key before starting the API; startup fails when it is absent or invalid.
+
+| Route | Scope | Behavior |
+| --- | --- | --- |
+| `POST /api/v1/versions` | `registry:write` | Validates a manifest and creates a draft, or returns the existing digest |
+| `POST /api/v1/approvals` | `registry:approve` | Creates a short lived approval for a member and exact target digest; publish requires a different requester |
+| `POST /api/v1/versions/:digest/transitions` | `registry:write` | Requires `If-Match: "sha256:…"`; submits `{ "to": "pending_review", "reason": "…" }` or a transition with `approvalId` |
+| `POST /api/v1/jobs` | `jobs:write` | Enqueues `{ "kind": "check", "payload": {…} }` |
+| `GET /api/v1/jobs?cursor=:uuid` | `read` | Lists organization jobs with a next cursor |
+| `GET /api/v1/jobs/:id` | `read` | Returns one organization job |
+| `GET /api/v1/jobs/:id/events` | `read` | Returns redacted state and audit events |
+| `POST /api/v1/jobs/:id/cancel` | `jobs:write` | Cancels an active job through `cancel_job` |
+| `GET /api/v1/repositories`, `/api/v1/repositories/:id` | `read` | Lists repositories or returns latest snapshot and subscriptions |
+| `GET /api/v1/runs/:id`, `/api/v1/patches/:id` | `read` | Returns organization scoped run or patch detail |
+
+An idempotency key is bound to the authenticated actor and canonical request body. Replaying the same body returns the original response; reusing the key with a different body returns `409 IDEMPOTENCY_CONFLICT`. Errors use `{ "code": "…", "message": "…" }` and never include database diagnostics or credentials.
+
+```sh
+curl -X POST http://127.0.0.1:4100/api/v1/versions \
+  -H 'Authorization: Bearer YOUR_TOKEN' \
+  -H 'Idempotency-Key: submit-example-1' \
+  -H 'Content-Type: application/json' \
+  --data-binary '{"manifest": { ... }}'
+
+curl -X POST http://127.0.0.1:4100/api/v1/versions/sha256:YOUR_DIGEST/transitions \
+  -H 'Authorization: Bearer YOUR_TOKEN' \
+  -H 'Idempotency-Key: review-example-1' \
+  -H 'If-Match: "sha256:YOUR_DIGEST"' \
+  -H 'Content-Type: application/json' \
+  --data '{"to":"pending_review","reason":"Ready for qualification review"}'
+```
+
 To exercise the API against a **disposable empty registry** with both migrations applied, start the API with the restricted reader login. Then run the smoke script using the disposable database owner's connection URL and [the queued-abort qualification output](../../fixtures/cases/p-queue-241-queued-abort/README.md#cli-qualification-through-the-independent-target).
 
 ```sh

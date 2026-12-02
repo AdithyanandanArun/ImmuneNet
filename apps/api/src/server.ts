@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, randomUUID, sign, timingSafeEqual } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, randomUUID, sign, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -14,7 +14,7 @@ const signingPath = process.env.IMMUNENET_REGISTRY_SIGNING_KEY_FILE;
 if (!signingPath) throw new Error("Set IMMUNENET_REGISTRY_SIGNING_KEY_FILE to enable API write routes");
 const privateKey = createPrivateKey(readFileSync(signingPath));
 if (privateKey.asymmetricKeyType !== "ed25519") throw new Error("Registry signing key must be Ed25519");
-const publicPem = privateKey.export({ type: "spki", format: "pem" }).toString();
+const publicPem = createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString();
 const keyId = digestJson(publicPem);
 const pool = new pg.Pool({ connectionString: database, max: 8, connectionTimeoutMillis: 2500, statement_timeout: 2500 });
 pool.on("error", () => console.error("An idle registry database connection failed"));
@@ -23,7 +23,9 @@ const registry = registryQueries(pool);
 type Actor = { userId: string; orgId: string; scopes: string[] };
 type Reply = { status: number; body: unknown };
 class HttpError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; }
 }
 
 function reply(response: ServerResponse, status: number, body: unknown) {
@@ -48,10 +50,12 @@ async function authenticate(request: IncomingMessage, scope: string): Promise<Ac
   const header = request.headers.authorization;
   if (typeof header !== "string" || !/^Bearer [^\s]{16,512}$/.test(header)) fail(401, "UNAUTHORIZED", "A valid bearer token is required");
   const candidate = digestToken(header.slice(7));
-  const { rows: [row] } = await pool.query("SELECT user_id, org_id, scopes, token_hash FROM immunenet.api_tokens WHERE token_hash = $1", [candidate]);
-  if (!row || !timingSafeEqual(candidate, row.token_hash)) fail(401, "UNAUTHORIZED", "A valid bearer token is required");
-  if (!row.scopes.includes(scope)) fail(403, "FORBIDDEN", "The token does not grant this operation");
-  return { userId: row.user_id, orgId: row.org_id, scopes: row.scopes };
+  const { rows } = await pool.query("SELECT user_id, org_id, scopes, token_hash FROM immunenet.api_tokens");
+  let match: (typeof rows)[number] | undefined;
+  for (const row of rows) if (timingSafeEqual(candidate, row.token_hash)) match = row;
+  if (!match) fail(401, "UNAUTHORIZED", "A valid bearer token is required");
+  if (!match.scopes.includes(scope)) fail(403, "FORBIDDEN", "The token does not grant this operation");
+  return { userId: match.user_id, orgId: match.org_id, scopes: match.scopes };
 }
 function uuid(value: unknown): value is string { return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }
 function idempotencyKey(request: IncomingMessage) {
@@ -89,7 +93,9 @@ async function writeRoute(pathname: string, body: Record<string, unknown>, actor
     catch { return ok({ code: "INVALID_MANIFEST", message: "Manifest validation failed" }, 422); }
     const digest = digestJson(manifest);
     const canonical = canonicalJson(manifest);
-    const existing = await client.query("SELECT digest, state FROM immunenet.registry_public_versions WHERE digest=$1", [digest]);
+    const existing = await client.query(`SELECT v.digest,p.state FROM immunenet.vaccine_versions v
+      JOIN immunenet.publications p USING(digest) JOIN immunenet.vaccines z ON z.id=v.vaccine_id
+      WHERE v.digest=$1 AND z.org_id=$2`, [digest, actor.orgId]);
     if (existing.rowCount) return ok({ digest, state: existing.rows[0].state }, 200);
     try {
       await client.query("INSERT INTO immunenet.vaccines(id,org_id,owner_id) VALUES($1,$2,$3)", [manifest.id, actor.orgId, actor.userId]);
@@ -130,24 +136,25 @@ async function writeRoute(pathname: string, body: Record<string, unknown>, actor
     if (body.to === "pending_review") {
       if (current.state !== "draft") fail(409, "INVALID_TRANSITION", "Only drafts can enter review");
       await client.query("UPDATE immunenet.publications SET state='pending_review' WHERE digest=$1", [digest]);
-      await client.query("INSERT INTO immunenet.audit(org_id,actor_id,action,digest) VALUES($1,$2,'pending_review',$3)", [actor.orgId, actor.userId, digest]);
+      await client.query("INSERT INTO immunenet.audit(org_id,actor_id,action,digest) VALUES($1,$2,$3,$4)", [actor.orgId, actor.userId, `transition_reason:${body.reason}`, digest]);
       return ok({ digest, state: "pending_review" });
     }
     if (typeof body.approvalId !== "string" || !uuid(body.approvalId)) fail(422, "INVALID_APPROVAL", "A valid approvalId is required");
     const state = body.to as "published" | "superseded" | "revoked";
-    const changes = await client.query("SELECT coalesce(max(sequence),0)+1 AS sequence FROM immunenet.registry_changes");
+    const changes = await client.query("SELECT last_sequence+1 AS sequence FROM immunenet.registry_cursor WHERE singleton=true FOR UPDATE");
     const sequence = String(changes.rows[0].sequence);
     const signature = sign(null, Buffer.from(canonicalJson({ sequence, digest, state })), privateKey).toString("base64url");
     await client.query("SAVEPOINT registry_transition");
     try {
       await client.query("SELECT immunenet.transition_registry($1,$2,$3,$4,$5,$6)", [digest, state, actor.userId, body.approvalId, signature, keyId]);
+      await client.query("INSERT INTO immunenet.audit(org_id,actor_id,action,digest) VALUES($1,$2,$3,$4)", [actor.orgId, actor.userId, `transition_reason:${body.reason}`, digest]);
       await client.query("RELEASE SAVEPOINT registry_transition");
     } catch (error) {
       await client.query("ROLLBACK TO SAVEPOINT registry_transition");
       const code = (error as { code?: string }).code;
       if (code === "55000" && state === "published") {
-        await client.query("INSERT INTO immunenet.audit(org_id,actor_id,action,digest) VALUES($1,$2,'publication_denied_l2',$3)", [actor.orgId, actor.userId, digest]);
-        fail(422, "L2_REQUIRED", "Publication requires a qualifying Level 2 or higher record");
+        await client.query("INSERT INTO immunenet.audit(org_id,actor_id,action,digest) VALUES($1,$2,'publication_denied_l2:qualification_missing',$3)", [actor.orgId, actor.userId, digest]);
+        return ok({ code: "L2_REQUIRED", message: "Publication requires a qualifying Level 2 or higher record" }, 422);
       }
       if (code === "42501") fail(403, "APPROVAL_REQUIRED", "Approval is missing, expired, used, or bound to another artifact");
       if (code === "55000") fail(409, "INVALID_TRANSITION", "The requested registry transition is not allowed");
@@ -234,16 +241,16 @@ const server = createServer(async (request, response) => {
   try {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://localhost");
     if (request.method === "GET") {
-      if (pathname === "/healthz") return reply(response, await registry.ready() ? 200 : 503, { ready: await registry.ready() });
+      if (pathname === "/healthz") { const ready = await registry.ready(); return reply(response, ready ? 200 : 503, { ready }); }
       if (pathname === "/api/v1/vaccines") return reply(response, 200, await registry.explore(searchParams));
       if (pathname === "/api/v1/changes") return reply(response, 200, await registry.changes(searchParams));
       const detail = /^\/api\/v1\/versions\/([^/]+)$/.exec(pathname);
       if (detail?.[1]) {
         const version = await registry.version(decodeURIComponent(detail[1]));
         if (!version) return reply(response, 404, { code: "NOT_FOUND", message: "Vaccine version was not found" });
-        if (version.state === "revoked") return reply(response, 410, version);
         const etag = `"${version.digest}"`;
         response.setHeader("etag", etag);
+        if (version.state === "revoked") return reply(response, 410, version);
         if (request.headers["if-none-match"] === etag) return response.writeHead(304, { "cache-control": "no-cache" }).end();
         return reply(response, 200, version);
       }
@@ -257,10 +264,10 @@ const server = createServer(async (request, response) => {
       response.setHeader("allow", "GET, POST");
       return reply(response, 405, { code: "METHOD_NOT_ALLOWED", message: "This endpoint accepts GET and POST" });
     }
-    const body = await jsonBody(request);
     const scope = pathname === "/api/v1/approvals" ? "registry:approve" : pathname === "/api/v1/jobs" || /\/jobs\/[0-9a-f-]+\/cancel$/.test(pathname) ? "jobs:write" : "registry:write";
     const actor = await authenticate(request, scope);
     const key = idempotencyKey(request);
+    const body = await jsonBody(request);
     const ifMatch = request.headers["if-match"];
     const result = await postWithIdempotency(actor, key, body, (client) => writeRoute(pathname, body, actor, client, ifMatch, key));
     return reply(response, result.status, result.body);
