@@ -57,3 +57,76 @@ GRANT SELECT ON immunenet.registry_public_versions,
   TO immunenet_registry_reader;
 SQL
 echo "registry reader role ready"
+
+# Opt-in writable roles. They are created only when the caller supplies their
+# passwords, so the default read-only stack keeps the same roles and grants.
+if [ -n "${IMMUNENET_API_WRITER_PASSWORD:-}" ]; then
+psql -X -q -v ON_ERROR_STOP=1 -v writer_password="$IMMUNENET_API_WRITER_PASSWORD" <<'SQL'
+SELECT format('CREATE ROLE immunenet_api_writer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'immunenet_api_writer') \gexec
+ALTER ROLE immunenet_api_writer WITH LOGIN PASSWORD :'writer_password';
+GRANT USAGE ON SCHEMA immunenet TO immunenet_api_writer;
+GRANT SELECT ON
+  immunenet.registry_public_versions,
+  immunenet.registry_public_evidence,
+  immunenet.registry_public_changes,
+  immunenet.api_tokens,
+  immunenet.api_idempotency,
+  immunenet.memberships,
+  immunenet.vaccines,
+  immunenet.vaccine_versions,
+  immunenet.publications,
+  immunenet.qualifications,
+  immunenet.qualification_evidence,
+  immunenet.evidence,
+  immunenet.approvals,
+  immunenet.audit,
+  immunenet.registry_cursor,
+  immunenet.jobs,
+  immunenet.repositories,
+  immunenet.snapshots,
+  immunenet.subscriptions,
+  immunenet.runs,
+  immunenet.findings,
+  immunenet.patches
+  TO immunenet_api_writer;
+GRANT INSERT ON
+  immunenet.vaccines,
+  immunenet.vaccine_versions,
+  immunenet.publications,
+  immunenet.approvals,
+  immunenet.api_idempotency,
+  immunenet.audit,
+  immunenet.registry_changes,
+  immunenet.jobs
+  TO immunenet_api_writer;
+GRANT UPDATE ON
+  immunenet.publications,
+  immunenet.approvals,
+  immunenet.registry_cursor,
+  immunenet.jobs
+  TO immunenet_api_writer;
+-- The transition route locks all joined rows. Column-level UPDATE is enough for
+-- SELECT ... FOR UPDATE and keeps the immutable registry rows read-only in practice.
+GRANT UPDATE (owner_id) ON immunenet.vaccines TO immunenet_api_writer;
+GRANT UPDATE (digest) ON immunenet.vaccine_versions TO immunenet_api_writer;
+GRANT USAGE ON SEQUENCE immunenet.audit_id_seq TO immunenet_api_writer;
+GRANT EXECUTE ON FUNCTION immunenet.transition_registry(immunenet.sha256, immunenet.publication_state, uuid, uuid, text, text) TO immunenet_api_writer;
+GRANT EXECUTE ON FUNCTION immunenet.consume_approval(uuid, uuid, uuid, text, immunenet.sha256) TO immunenet_api_writer;
+GRANT EXECUTE ON FUNCTION immunenet.cancel_job(uuid, uuid, uuid) TO immunenet_api_writer;
+SQL
+echo "api writer role ready"
+fi
+
+if [ -n "${IMMUNENET_WORKER_PASSWORD:-}" ]; then
+psql -X -q -v ON_ERROR_STOP=1 -v worker_password="$IMMUNENET_WORKER_PASSWORD" <<'SQL'
+SELECT format('CREATE ROLE immunenet_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'immunenet_worker') \gexec
+ALTER ROLE immunenet_worker WITH LOGIN PASSWORD :'worker_password';
+GRANT USAGE ON SCHEMA immunenet TO immunenet_worker;
+GRANT SELECT, UPDATE ON immunenet.jobs TO immunenet_worker;
+GRANT EXECUTE ON FUNCTION immunenet.claim_job(uuid, uuid, interval) TO immunenet_worker;
+GRANT EXECUTE ON FUNCTION immunenet.settle_job(uuid, uuid, uuid, uuid, immunenet.job_state, jsonb, interval) TO immunenet_worker;
+SQL
+echo "worker role ready"
+fi
