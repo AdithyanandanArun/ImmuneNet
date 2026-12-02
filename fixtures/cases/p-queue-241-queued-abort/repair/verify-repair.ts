@@ -58,9 +58,9 @@ const result = await verifyReviewedRepair({
     try {
       await cp(resolve(fixture, "../subject"), context, { recursive: true });
       await cp(join(worktree, "source"), join(context, "source"), { recursive: true, force: true });
-      execFileSync("npm", ["ci", "--include=dev", "--ignore-scripts"], { cwd: context, stdio: ["ignore", "inherit", "inherit"] });
+      execFileSync("npm", ["ci", "--include=dev", "--ignore-scripts"], { cwd: context, stdio: ["ignore", 2, 2] });
       execFileSync("./node_modules/.bin/tsc", ["--ignoreConfig", "--target", "ES2024", "--module", "NodeNext", "--types", "node", "--strict", "--skipLibCheck", "--outDir", "dist", "source/index.ts"], { cwd: context, stdio: ["ignore", "inherit", "inherit"] });
-      execFileSync("npm", ["prune", "--omit=dev", "--ignore-scripts"], { cwd: context, stdio: ["ignore", "inherit", "inherit"] });
+      execFileSync("npm", ["prune", "--omit=dev", "--ignore-scripts"], { cwd: context, stdio: ["ignore", 2, 2] });
       await rm(join(context, ".dockerignore"), { force: true });
       await writeFile(join(context, "Dockerfile.repair"), [
         "FROM immunenet-runner:kickoff",
