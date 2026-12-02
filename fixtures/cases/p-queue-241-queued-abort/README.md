@@ -14,6 +14,18 @@ The positive control first proves that normal work queued behind a running task 
 
 ## Replay
 
+The preferred replay runs the same ImmuneNet manifest and reviewed adapter against both source revisions in separate network-disabled containers. The fixture locks its compiler and runtime dependencies. From the ImmuneNet root with a local p-queue Git clone containing both revisions, run:
+
+```sh
+npm ci --include=dev --ignore-scripts
+docker build -f packages/runner/Dockerfile -t immunenet-runner:kickoff .
+node fixtures/cases/p-queue-241-queued-abort/qualify.ts /path/to/p-queue
+```
+
+Each revision runs three times. The JSON lines include the checked revision, lock digest, image ID, adapter and manifest digests, assertion, and control trace. The buggy result is `FAIL` with an observed value of `pending`. The repaired upstream revision is `PASS` with an observed value of `AbortError`. These are two revisions of the same source repository.
+
+### Standalone upstream replay
+
 From an isolated checkout of either pinned revision, install the pinned runtime dependencies without running package scripts, then execute the replay with a pinned `tsx` runner:
 
 ```sh
