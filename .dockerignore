@@ -1,0 +1,9 @@
+.git
+.unlazy
+.immunenet
+**/node_modules
+**/dist
+**/.next
+**/.env
+**/.env.*
+docs
