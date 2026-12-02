@@ -10,12 +10,15 @@ const database = process.env.IMMUNENET_DATABASE_URL;
 if (!database) throw new Error("Set IMMUNENET_DATABASE_URL to the registry database connection URL");
 const port = Number(process.env.IMMUNENET_API_PORT ?? 4100);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid API port");
+// Write routes are opt-in. A read-only deployment (for example the public registry view) needs no signing key.
+const writesEnabled = process.env.IMMUNENET_API_WRITES === "1";
 const signingPath = process.env.IMMUNENET_REGISTRY_SIGNING_KEY_FILE;
-if (!signingPath) throw new Error("Set IMMUNENET_REGISTRY_SIGNING_KEY_FILE to enable API write routes");
-const privateKey = createPrivateKey(readFileSync(signingPath));
-if (privateKey.asymmetricKeyType !== "ed25519") throw new Error("Registry signing key must be Ed25519");
-const publicPem = createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString();
-const keyId = digestJson(publicPem);
+if (writesEnabled && !signingPath) throw new Error("IMMUNENET_API_WRITES=1 requires IMMUNENET_REGISTRY_SIGNING_KEY_FILE");
+const privateKey = writesEnabled ? createPrivateKey(readFileSync(signingPath!)) : undefined!;
+if (writesEnabled && privateKey.asymmetricKeyType !== "ed25519") throw new Error("Registry signing key must be Ed25519");
+const keyId = writesEnabled
+  ? digestJson(createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString())
+  : "";
 const pool = new pg.Pool({ connectionString: database, max: 8, connectionTimeoutMillis: 2500, statement_timeout: 2500 });
 pool.on("error", () => console.error("An idle registry database connection failed"));
 const registry = registryQueries(pool);
@@ -270,6 +273,7 @@ const server = createServer(async (request, response) => {
       response.setHeader("allow", "GET, POST");
       return reply(response, 405, { code: "METHOD_NOT_ALLOWED", message: "This endpoint accepts GET and POST" });
     }
+    if (!writesEnabled) return reply(response, 503, { code: "WRITES_DISABLED", message: "This API instance serves read-only routes" });
     const scope = pathname === "/api/v1/approvals" ? "registry:approve" : pathname === "/api/v1/jobs" || /\/jobs\/[0-9a-f-]+\/cancel$/.test(pathname) ? "jobs:write" : "registry:write";
     const actor = await authenticate(request, scope);
     const key = idempotencyKey(request);

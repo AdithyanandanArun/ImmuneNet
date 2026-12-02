@@ -22,7 +22,7 @@ Version detail responses include an ETag for the current representation. The res
 
 ## Versioned API
 
-Write routes require `Authorization: Bearer <token>` and `Idempotency-Key`. Tokens are provisioned by an operator as SHA-256 hashes in `immunenet.api_tokens`, with a user, organization, and explicit scopes. Authenticated organization reads require the `read` scope. Public registry routes remain public. Configure `IMMUNENET_REGISTRY_SIGNING_KEY_FILE` with an Ed25519 PEM private key before starting the API; startup fails when it is absent or invalid.
+Write routes require `Authorization: Bearer <token>` and `Idempotency-Key`. Tokens are provisioned by an operator as SHA-256 hashes in `immunenet.api_tokens`, with a user, organization, and explicit scopes. Authenticated organization reads require the `read` scope. Public registry routes remain public. Write routes are off unless `IMMUNENET_API_WRITES=1`; without it every POST returns 503 `WRITES_DISABLED` and no signing key is needed. With writes enabled, `IMMUNENET_REGISTRY_SIGNING_KEY_FILE` must name an Ed25519 PEM private key, and startup fails when it is absent or invalid. The writer also needs a database role that can write the registry tables; the Compose stack connects as the read-only registry reader and therefore runs read-only.
 
 | Route | Scope | Behavior |
 | --- | --- | --- |

@@ -86,7 +86,7 @@ test("write, control, job and signature routes use real disposable Postgres", { 
     base = `http://127.0.0.1:${apiPort}`;
     server = spawn(process.execPath, [fileURLToPath(new URL("../src/server.ts", import.meta.url))], {
       cwd: fileURLToPath(new URL("../../../", import.meta.url)),
-      env: { ...process.env, IMMUNENET_DATABASE_URL: connectionString, IMMUNENET_API_HOST: "127.0.0.1", IMMUNENET_API_PORT: String(apiPort), IMMUNENET_REGISTRY_SIGNING_KEY_FILE: keyPath },
+      env: { ...process.env, IMMUNENET_DATABASE_URL: connectionString, IMMUNENET_API_HOST: "127.0.0.1", IMMUNENET_API_PORT: String(apiPort), IMMUNENET_API_WRITES: "1", IMMUNENET_REGISTRY_SIGNING_KEY_FILE: keyPath },
       stdio: ["ignore", "ignore", "pipe"],
     });
     server.stderr?.on("data", (chunk: Buffer) => { serverError += chunk.toString(); });
