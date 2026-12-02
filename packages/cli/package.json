@@ -1,0 +1,12 @@
+{
+  "name": "@immunenet/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "immunenet": "./src/cli.ts" },
+  "dependencies": {
+    "@immunenet/indexer": "0.1.0",
+    "@immunenet/inference": "0.1.0",
+    "@immunenet/protocol": "0.1.0"
+  }
+}

@@ -27,6 +27,8 @@ npm ci --include=dev --ignore-scripts
 npm run verify
 ```
 
+The local CLI exposes `doctor`, `validate`, and `index`. Run `npm exec --offline -- immunenet --help` for usage.
+
 The Docker runner handles reviewed local fixtures. The host verifier recomputes each assertion from the returned trace. Evidence still depends on the adapter observing the target accurately, so publishing or reusing results requires a reviewed adapter and pinned runner image.
 
 ## License
