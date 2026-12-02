@@ -1,0 +1,29 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - run: npm install --global --ignore-scripts npm@12.2.3
+      - run: npm ci --include=dev --ignore-scripts
+      - run: npm run verify
+      - name: Verify runner isolation
+        run: |
+          docker build -f packages/runner/Dockerfile -t immunenet-runner:ci .
+          node packages/runner/test/sandbox-smoke.ts "$(docker image inspect -f '{{.Id}}' immunenet-runner:ci)"

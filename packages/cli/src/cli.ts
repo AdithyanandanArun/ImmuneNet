@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { assessApplicability, matchVaccineToRepository, qualifyManifest, RegistrySyncError } from "@immunenet/engine";
+import { assessApplicability, checkRepository, matchVaccineToRepository, qualifyManifest, RegistrySyncError } from "@immunenet/engine";
 import { indexRepository } from "@immunenet/indexer";
 import { createInferenceClient, inspectEnvironment, loadInferenceConfig, ProviderError } from "@immunenet/inference";
 import { extractSourceClaims, importSource, SourceUnavailableError } from "@immunenet/ingest";
@@ -22,6 +22,8 @@ const help = `Usage: immunenet <command> [options]
   qualify <manifest.json> --plan <plan.json>  Replay reviewed source and transfer stages as JSON
   sync --registry <origin> --key <pem>       Verify registry changes and cache approved manifests
        [--repo <path>]
+  check --lock <immunenet.lock.json>         Run approved checks at the exact repository revision
+        [--repo <path>] [--revision <ref>] [--changed --base <ref>] [--json]
   --help                                      Show command help
   --version                                   Show the CLI version`;
 
@@ -135,6 +137,37 @@ async function main(args: string[]): Promise<void> {
       const result = await syncLocalRegistry(values.repo, values.registry, values.key);
       console.log(JSON.stringify(result));
       if (result.revoked.length || result.unavailable.length) process.exitCode = 2;
+      return;
+    }
+    case "check": {
+      const { values } = parseArgs({
+        args: rest,
+        options: {
+          lock: { type: "string" },
+          repo: { type: "string", default: "." },
+          revision: { type: "string", default: "HEAD" },
+          base: { type: "string" },
+          changed: { type: "boolean" },
+          json: { type: "boolean" },
+        },
+      });
+      if (!values.lock || Boolean(values.changed) !== Boolean(values.base)) {
+        throw new Error("Usage: immunenet check --lock <path> [--changed --base <ref>]");
+      }
+      try {
+        const lockFile = resolve(values.lock);
+        const lock = JSON.parse(await readFile(lockFile, "utf8"));
+        const result = await checkRepository({
+          repoPath: values.repo, revision: values.revision, baseRevision: values.base, lock, lockDirectory: dirname(lockFile),
+        });
+        if (values.json) console.log(JSON.stringify(result));
+        else for (const entry of result.results) console.log(`${entry.status} ${entry.digest}${entry.reason ? ` ${entry.reason}` : ""}`);
+        process.exitCode = result.exitCode;
+      } catch (error) {
+        if (!values.json) throw error;
+        console.log(JSON.stringify({ exitCode: 3, reason: "INVALID_CHECK_INPUT", results: [] }));
+        process.exitCode = 3;
+      }
       return;
     }
     case "scan": {
