@@ -98,10 +98,10 @@ test("bounded evolution confirms a distinct minimized witness and deduplicates s
     mutations: [{
       kind: "insert_retry" as const,
       max_variants: 2,
-      before: "seen",
+      before: "old",
       steps: [
-        { id: "retry", op: "write", args: ["new"] },
-        { id: "retry", op: "write", args: ["new"] },
+        { id: "retry", op: "write", args: ["older"] },
+        { id: "retry", op: "write", args: ["older"] },
       ],
     }],
   };
@@ -157,7 +157,31 @@ test("evolution records honest no-discovery when variants are not distinct fixed
   assert.ok(result.candidates.length > 0);
   assert.ok(result.candidates.every((candidate) => candidate.status !== "confirmed"));
   assert.ok(result.candidates.some((candidate) => candidate.status === "no_violation"));
-  assert.ok(result.candidates.some((candidate) => candidate.status === "unconfirmed"));
+  // [old, seen, new] observes the same wrong value as the parent, so it is the parent's witness again.
+  assert.ok(result.candidates.some((candidate) => candidate.reason === "DUPLICATE_WITNESS"));
+});
+
+test("a different schedule that observes the same wrong value is a duplicate witness", async () => {
+  const parent = manifest({ mutations: [{ kind: "insert_retry", max_variants: 1 }] });
+  const reviewed = {
+    applicability: reviewedApplicability,
+    mutations: [{
+      kind: "insert_retry" as const,
+      max_variants: 1,
+      before: "seen",
+      steps: [{ id: "retry", op: "write", args: ["new"] }],
+    }],
+  };
+  const { replay, requests } = makeReplay();
+
+  const result = await evolveExperiment(parent, reviewed, replay, { seed: 5 });
+
+  assert.equal(result.status, "NO_DISCOVERY");
+  assert.equal(result.candidates.length, 1);
+  assert.equal(result.candidates[0]?.status, "duplicate");
+  assert.equal(result.candidates[0]?.reason, "DUPLICATE_WITNESS");
+  assert.equal(result.candidates[0]?.witnessSignature, result.baseline?.witnessSignature);
+  assert.ok(requests.every((request) => request.revision.role === "target"), "duplicates skip corrected replays");
 });
 
 test("reviewed applicability and mutation assumptions must exactly match", async () => {

@@ -771,11 +771,15 @@ function scheduleDigest(manifest: VaccineManifest): string {
   return digestJson({ experiment: manifest.experiment, oracle: manifest.oracle });
 }
 
+/**
+ * A witness is the observed failing behavior, not the schedule that produced it: two
+ * schedules that make the same oracle observe the same wrong value are one witness.
+ */
 function witnessSignatureOf(manifest: VaccineManifest, result: ExperimentResult): string {
+  const assertion = result.experiment?.assertion;
   return digestJson({
-    schedule: scheduleDigest(manifest),
-    trace: result.experiment?.trace ?? [],
-    assertion: result.experiment?.assertion ?? null,
+    oracle: manifest.oracle,
+    observed: assertion ? { op: assertion.op, actual: assertion.actual, expected: assertion.expected } : null,
     reason: result.experiment?.reason ?? null,
   });
 }
