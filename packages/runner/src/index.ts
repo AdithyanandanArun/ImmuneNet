@@ -1,12 +1,14 @@
 import { digestJson, parseManifest } from "@immunenet/protocol";
-import type { Argument, Oracle, Scalar, Step, VaccineManifest, ValueType } from "@immunenet/protocol";
+import type { Oracle, Scalar, Step, VaccineManifest } from "@immunenet/protocol";
+import { evaluate, resolveArgument, valueType } from "./oracle.ts";
+import type { RuntimeValue } from "./oracle.ts";
 import { createScheduler, PendingWorkError } from "./scheduler.ts";
 import type { AdapterContext } from "./scheduler.ts";
 
 export { deferred } from "./scheduler.ts";
 export type { AdapterContext } from "./scheduler.ts";
+export type { RuntimeValue } from "./oracle.ts";
 
-export type RuntimeValue = Scalar | symbol;
 export type Binding = (...args: RuntimeValue[]) => RuntimeValue | undefined | Promise<RuntimeValue | undefined>;
 export type AdapterFactory = (context: AdapterContext) => ReadonlyMap<string, Binding>;
 
@@ -35,36 +37,6 @@ export interface ExperimentResult {
   seed: number;
   controls: ScheduleEvidence[];
   experiment?: ScheduleEvidence;
-}
-
-function valueType(value: RuntimeValue | undefined): ValueType | "void" | "invalid" {
-  if (value === undefined) return "void";
-  if (value === null) return "null";
-  if (typeof value === "symbol") return "handle";
-  if (typeof value === "number") return Number.isFinite(value) ? "number" : "invalid";
-  if (typeof value === "string") return value.isWellFormed() && value.length <= 4096 ? "string" : "invalid";
-  return typeof value === "boolean" ? "boolean" : "invalid";
-}
-
-function resolveArgument(value: Argument, results: ReadonlyMap<string, RuntimeValue>): RuntimeValue {
-  if (typeof value !== "object" || value === null) return value;
-  const result = results.get(value.ref);
-  if (result === undefined) throw new Error("Result missing");
-  return result;
-}
-
-function evaluate(oracle: Oracle, results: ReadonlyMap<string, RuntimeValue>) {
-  const actual = resolveArgument(oracle.left, results);
-  const expected = resolveArgument(oracle.right, results);
-  if (typeof actual === "symbol" || typeof expected === "symbol") throw new Error("Oracle received a handle");
-  let holds: boolean;
-  switch (oracle.op) {
-    case "eq": holds = actual === expected; break;
-    case "neq": holds = actual !== expected; break;
-    case "lte": holds = Number(actual) <= Number(expected); break;
-    case "gte": holds = Number(actual) >= Number(expected); break;
-  }
-  return { op: oracle.op, actual, expected, holds };
 }
 
 async function runSchedule(

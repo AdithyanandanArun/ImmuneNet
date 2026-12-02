@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { exampleManifest } from "../../protocol/test/example.ts";
 import { deferred, runExperiment } from "../src/index.ts";
 import type { AdapterFactory, Binding } from "../src/index.ts";
+import { verifyResult } from "../src/verify.ts";
 
 const applicable = { decision: "YES", evidence: ["Synthetic latest-request contract"] } as const;
 
@@ -79,4 +80,17 @@ test("unresolved tracked work and binding timeout are distinct from an assertion
   assert.equal(unsettled.controls[0]?.reason, "PENDING_WORK");
   assert.equal(timeout.status, "INCONCLUSIVE");
   assert.equal(timeout.controls[0]?.reason, "TIMEOUT");
+});
+
+test("the host verifier independently checks controls, trace and the declared outcome", async () => {
+  const manifest = exampleManifest();
+  const result = await runExperiment(manifest, adapter(false), applicable, 12);
+  assert.equal(verifyResult(manifest, result, 12).status, "FAIL");
+  assert.throws(() => verifyResult(manifest, { ...result, status: "PASS" }, 12));
+  assert.throws(() => verifyResult(manifest, { ...result, controls: [] }, 12));
+  const forged = structuredClone(result);
+  assert.ok(forged.experiment?.assertion);
+  forged.experiment.assertion.actual = "new";
+  forged.experiment.assertion.holds = true;
+  assert.throws(() => verifyResult(manifest, forged, 12));
 });

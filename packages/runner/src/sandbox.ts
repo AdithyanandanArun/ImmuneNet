@@ -4,8 +4,9 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { digestJson, parseManifest } from "@immunenet/protocol";
+import { parseManifest } from "@immunenet/protocol";
 import type { Applicability, ExperimentResult } from "./index.ts";
+import { verifyResult } from "./verify.ts";
 
 const run = promisify(execFile);
 const imagePattern = /^sha256:[0-9a-f]{64}$/;
@@ -42,7 +43,6 @@ export class SandboxError extends Error {
 
 export async function runIsolated(input: SandboxInput): Promise<SandboxEvidence> {
   const manifest = parseManifest(input.manifest);
-  const manifestDigest = digestJson(manifest);
   const seed = input.seed ?? 0;
   const { reviewedAdapter, imageId } = input;
   if (!imagePattern.test(imageId)) throw new SandboxError("DENIED", "Runner image must be a local image ID");
@@ -68,6 +68,7 @@ export async function runIsolated(input: SandboxInput): Promise<SandboxEvidence>
         "create", "--name", name, "--pull", "never", "--network", "none", "--read-only", "--init",
         "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--cpus", "1", "--memory", "256m", "--memory-swap", "256m", "--pids-limit", "64",
+        "--log-driver", "none",
         "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=32m",
         "--mount", `type=bind,source=${dir},target=/input,readonly`,
         imageId,
@@ -88,11 +89,7 @@ export async function runIsolated(input: SandboxInput): Promise<SandboxEvidence>
     }
     let result: ExperimentResult;
     try {
-      result = JSON.parse(output) as ExperimentResult;
-      if (result.manifestDigest !== manifestDigest || result.seed !== seed || !Array.isArray(result.controls) ||
-          !["PASS", "FAIL", "INCONCLUSIVE", "NOT_APPLICABLE"].includes(result.status)) {
-        throw new Error("Unexpected runner evidence");
-      }
+      result = verifyResult(manifest, JSON.parse(output), seed);
     } catch {
       throw new SandboxError("INVALID_OUTPUT", "Isolated runner produced invalid evidence");
     }
