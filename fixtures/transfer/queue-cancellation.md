@@ -46,3 +46,17 @@ node fixtures/transfer/qyu/replay.ts
 The runner verified the canonical digest of the unchanged source vaccine, `sha256:4dbf9a1dfd7d052879847de1fe12efa60111426d81f65b12ae7c92eedbb21476`. On 2026-12-02, the independently checked replay used image ID `sha256:359429a32b6562132895afab990dc8dd2494754882472899c6b9584f8b74482b`, adapter digest `sha256:a9389473af8ce91d282b72581e1397646c3dcd86709794e3b033db4e62322505`, and fixture lock digest `sha256:8c63f3246dfc01d84b2d2788317dd071e1478a85a2bc41a220980183a13d8375`. The ordinary queued-work control returned `control-queued-value`. The already-aborted job produced `AbortError` without running its callback. The output digest was `sha256:dc7baf1a426b203f79fefc0a99ad8b244912c3683432e8c6e5cdc11f4e949b9d`.
 
 This is one local functional transfer replay. It demonstrates Qyu's matching queued-job settlement behavior under the vaccine contract; it is not a claim that all runtime cancellation behavior transfers.
+
+## Generated Qyu binding
+
+Use a local Qyu checkout containing the pinned commit and the same transfer image as above.
+
+```sh
+node packages/cli/src/cli.ts scan --vaccine fixtures/cases/p-queue-241-queued-abort/vaccine.json \
+  --repo /path/to/Qyu --revision bb808810baa516a3b89bc62844d7611f0dc2c98e --binding --json
+node fixtures/transfer/qyu/replay.ts --generated /path/to/Qyu
+```
+
+Scan cites the public Qyu export and both the pre-aborted and queued-then-aborted tests. It emits a typed binding plan with source hashes, target revision, vaccine digest, and a generated adapter for the reviewed Qyu package layout. The compiler reads the pinned snapshot and returns the artifact in memory. The replay stages it in the isolated runner, exercises the existing ordinary queued-work control, and checks the witness with the unchanged manifest and host verifier. The result shows passing transfer behavior at this revision. A new target layout or contract needs its own evidence rules and calibration.
+
+Three isolated generated replays passed with adapter digest `sha256:ff125de4cc30da1f26065491ab270f63cd23fd4b266cab6a64c201d2a8812d27`. Each used the unchanged manifest digest above and produced the same output digest as the reviewed replay. Lexical and local SIE hybrid scans generated the same adapter.

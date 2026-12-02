@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { assessApplicability, checkRepository, matchVaccineToRepository, planProtection,
+import { checkRepository, compileQueueBinding, matchVaccineToRepository, planProtection, planQueueBinding,
   qualifyManifest, RegistrySyncError } from "@immunenet/engine";
 import { indexRepository } from "@immunenet/indexer";
 import { createInferenceClient, inspectEnvironment, loadInferenceConfig, ProviderError } from "@immunenet/inference";
@@ -22,7 +22,7 @@ const help = `Usage: immunenet <command> [options]
   index [--repo <path>] [--revision <ref>]      Inspect a pinned local Git snapshot
         [--base <ref>] [--json]
   scan --vaccine <manifest.json>               Rank evidence in a pinned local Git snapshot
-       [--repo <path>] [--revision <ref>] [--sie] [--json]
+       [--repo <path>] [--revision <ref>] [--sie] [--json [--binding]]
   qualify <manifest.json> --plan <plan.json>  Replay reviewed source and transfer stages as JSON
   sync --registry <origin> --key <pem>       Verify registry changes and cache approved manifests
        [--repo <path>]
@@ -244,16 +244,19 @@ async function main(args: string[]): Promise<void> {
           revision: { type: "string", default: "HEAD" },
           sie: { type: "boolean" },
           json: { type: "boolean" },
+          binding: { type: "boolean" },
         },
       });
       if (!values.vaccine) throw new Error("Usage: immunenet scan --vaccine <manifest.json>");
+      if (values.binding && !values.json) throw new Error("Use --binding with --json to include the binding artifact");
       const manifest = parseManifest(JSON.parse(await readFile(values.vaccine, "utf8")));
       const snapshot = indexRepository({ repoPath: values.repo, revision: values.revision });
       const config = values.sie ? loadInferenceConfig() : undefined;
       const inference = config && await createInferenceClient({ config });
       try {
         const match = await matchVaccineToRepository({ manifest, snapshot, inference });
-        const applicability = assessApplicability({ manifest, evidence: [] });
+        const assessment = values.binding ? compileQueueBinding(manifest, snapshot) : planQueueBinding(manifest, snapshot);
+        const { applicability } = assessment;
         const output = {
           commit: snapshot.commit,
           vaccineDigest: digestJson(manifest),
@@ -261,6 +264,8 @@ async function main(args: string[]): Promise<void> {
           ...(config ? { models: { embed: config.models.embed, rerank: config.models.rerank } } : {}),
           coverage: snapshot.coverage,
           applicability,
+          applicabilityCitations: assessment.citations,
+          ...(values.binding && "binding" in assessment ? { binding: assessment.binding } : {}),
           candidates: match.shortlist.map((candidate) => ({
             id: candidate.id,
             path: candidate.chunk!.path,
