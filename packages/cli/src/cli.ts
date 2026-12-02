@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+import { assessApplicability, matchVaccineToRepository } from "@immunenet/engine";
 import { indexRepository } from "@immunenet/indexer";
 import { createInferenceClient, inspectEnvironment, loadInferenceConfig, ProviderError } from "@immunenet/inference";
 import { extractSourceClaims, importSource, SourceUnavailableError } from "@immunenet/ingest";
@@ -14,6 +15,8 @@ const help = `Usage: immunenet <command> [options]
   import <github-url> [--extract]              Read public source evidence as JSON
   index [--repo <path>] [--revision <ref>]      Inspect a pinned local Git snapshot
         [--base <ref>] [--json]
+  scan --vaccine <manifest.json>               Rank evidence in a pinned local Git snapshot
+       [--repo <path>] [--revision <ref>] [--sie] [--json]
   --help                                      Show command help
   --version                                   Show the CLI version`;
 
@@ -96,6 +99,56 @@ async function main(args: string[]): Promise<void> {
         console.log(JSON.stringify({ source, extracted }));
       } finally {
         await inference.close();
+      }
+      return;
+    }
+    case "scan": {
+      const { values } = parseArgs({
+        args: rest,
+        options: {
+          vaccine: { type: "string" },
+          repo: { type: "string", default: "." },
+          revision: { type: "string", default: "HEAD" },
+          sie: { type: "boolean" },
+          json: { type: "boolean" },
+        },
+      });
+      if (!values.vaccine) throw new Error("Usage: immunenet scan --vaccine <manifest.json>");
+      const manifest = parseManifest(JSON.parse(await readFile(values.vaccine, "utf8")));
+      const snapshot = indexRepository({ repoPath: values.repo, revision: values.revision });
+      const config = values.sie ? loadInferenceConfig() : undefined;
+      const inference = config && await createInferenceClient({ config });
+      try {
+        const match = await matchVaccineToRepository({ manifest, snapshot, inference });
+        const applicability = assessApplicability({ manifest, evidence: [] });
+        const output = {
+          commit: snapshot.commit,
+          vaccineDigest: digestJson(manifest),
+          mode: config ? "hybrid" : "lexical",
+          ...(config ? { models: { embed: config.models.embed, rerank: config.models.rerank } } : {}),
+          coverage: snapshot.coverage,
+          applicability,
+          candidates: match.shortlist.map((candidate) => ({
+            id: candidate.id,
+            path: candidate.chunk!.path,
+            startLine: candidate.chunk!.startLine,
+            endLine: candidate.chunk!.endLine,
+            contentHash: candidate.chunk!.contentHash,
+            rank: candidate.rank,
+            lexicalRank: candidate.lexicalRank,
+            denseRank: candidate.denseRank,
+            rerankRank: candidate.rerankRank,
+          })),
+        };
+        if (values.json) console.log(JSON.stringify(output));
+        else {
+          console.log(`${output.commit}  ${output.mode}  applicability ${applicability.decision}`);
+          for (const candidate of output.candidates) {
+            console.log(`${candidate.rank}  ${candidate.path}:${candidate.startLine}-${candidate.endLine}`);
+          }
+        }
+      } finally {
+        await inference?.close();
       }
       return;
     }

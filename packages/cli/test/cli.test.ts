@@ -29,3 +29,15 @@ test("index checks an immutable local snapshot through the CLI", () => {
   assert.match(output.commit, /^[0-9a-f]{40}$/);
   assert.ok(output.chunks.some((chunk: { path: string }) => chunk.path === "README.md"));
 });
+
+test("scan ranks pinned spans without treating relevance as applicability", () => {
+  const result = cli("scan", "--vaccine", fixture, "--repo", repository, "--json");
+  assert.equal(result.status, 0, result.stderr);
+  const output = JSON.parse(result.stdout);
+  assert.match(output.commit, /^[0-9a-f]{40}$/);
+  assert.equal(output.mode, "lexical");
+  assert.equal(output.applicability.decision, "UNKNOWN");
+  assert.ok(output.candidates.length > 0 && output.candidates.length <= 5);
+  assert.equal(output.candidates[0].denseRank, null);
+  assert.match(output.candidates[0].contentHash, /^[0-9a-f]{64}$/);
+});

@@ -114,7 +114,7 @@ export function buildCapabilityDocuments(
 export interface MatchRepositoryToVaccinesInput {
   capability: EvidenceChunk | RepositoryCapability;
   manifests: readonly VaccineManifest[];
-  inference: MatchInferenceDriver;
+  inference?: MatchInferenceDriver;
   filters?: MatchFilters;
   options?: MatchOptions;
 }
@@ -143,7 +143,7 @@ export async function matchRepositoryToVaccines(
 export interface MatchVaccineToRepositoryInput {
   manifest: VaccineManifest;
   snapshot: Pick<RepositorySnapshot, "chunks">;
-  inference: MatchInferenceDriver;
+  inference?: MatchInferenceDriver;
   filters?: MatchFilters;
   options?: MatchOptions;
 }

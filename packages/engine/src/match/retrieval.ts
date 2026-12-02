@@ -148,7 +148,7 @@ export function reciprocalRankFusion(
 export async function rankDocuments(
   query: { id?: string | null; text: string },
   documents: readonly MatchDocument[],
-  inference: MatchInferenceDriver,
+  inference?: MatchInferenceDriver,
   options: MatchOptions = {},
 ): Promise<MatchCandidate[]> {
   const limits = resolveMatchLimits(options.limits);
@@ -169,36 +169,9 @@ export async function rankDocuments(
     ids.add(document.id);
   }
 
-  const embedOptions: EmbedOptions = { isQuery: false };
-  const queryOptions: EmbedOptions = { isQuery: true };
-  if (options.instruction !== undefined) {
-    embedOptions.instruction = options.instruction;
-    queryOptions.instruction = options.instruction;
-  }
-
-  const [queryBatch, documentBatch] = await Promise.all([
-    inference.embed([query.text], "dense", queryOptions),
-    inference.embed(documents.map((document) => document.text), "dense", embedOptions),
-  ]);
-
-  const queryVector = queryBatch.vectors[0];
-  if (queryVector === undefined) {
-    throw new MatchInputError("Inference driver returned no query embedding");
-  }
-  if (documentBatch.vectors.length !== documents.length) {
-    throw new MatchInputError(
-      `Inference driver returned ${documentBatch.vectors.length} document embeddings for ${documents.length} documents`,
-    );
-  }
-
-  const denseIds = denseRank(
-    queryVector,
-    documents.map((document, index) => ({
-      id: document.id,
-      vector: documentBatch.vectors[index]!,
-    })),
-    limits.denseTopK,
-  );
+  const denseIds = inference
+    ? await retrieveDense(query.text, documents, inference, limits.denseTopK, options.instruction)
+    : [];
   const lexicalIds = lexicalRank(query.text, documents, limits.lexicalTopK);
   const fused = reciprocalRankFusion([denseIds, lexicalIds], limits.rrfK);
   const denseRanks = new Map(denseIds.map((id, index) => [id, index + 1] as const));
@@ -227,7 +200,7 @@ export async function rankDocuments(
       };
     });
 
-  if (options.rerank !== false && inference.rerank !== undefined && candidates.length > 0) {
+  if (options.rerank !== false && inference?.rerank !== undefined && candidates.length > 0) {
     const rerankSet = candidates.slice(0, limits.rerankTopK);
     const rerankOptions: RerankOptions = {};
     if (options.instruction !== undefined) rerankOptions.instruction = options.instruction;
@@ -240,6 +213,33 @@ export async function rankDocuments(
   }
 
   return candidates.map((candidate, index) => ({ ...candidate, rank: index + 1 }));
+}
+
+async function retrieveDense(
+  query: string,
+  documents: readonly MatchDocument[],
+  inference: MatchInferenceDriver,
+  limit: number,
+  instruction: string | undefined,
+): Promise<string[]> {
+  const embedOptions: EmbedOptions = { isQuery: false, instruction };
+  const [queryBatch, documentBatch] = await Promise.all([
+    inference.embed([query], "dense", { ...embedOptions, isQuery: true }),
+    inference.embed(documents.map((document) => document.text), "dense", embedOptions),
+  ]);
+  const queryVector = queryBatch.vectors[0];
+  if (queryVector === undefined) {
+    throw new MatchInputError("Inference driver returned no query embedding");
+  }
+  if (documentBatch.vectors.length !== documents.length) {
+    throw new MatchInputError(
+      `Inference driver returned ${documentBatch.vectors.length} document embeddings for ${documents.length} documents`,
+    );
+  }
+  return denseRank(queryVector, documents.map((document, index) => ({
+    id: document.id,
+    vector: documentBatch.vectors[index]!,
+  })), limit);
 }
 
 function applyRerank(

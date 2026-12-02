@@ -291,7 +291,7 @@ function makeChunk(meta: { repoId: string; commit: string; path: string; languag
   const language = meta.language ?? "markdown";
   const contentHash = hash(text);
   return {
-    id: hash(`${meta.repoId}\0${meta.commit}\0${meta.path}\0${kind}\0${symbol}\0${startLine}\0${endLine}\0${contentHash}`),
+    id: hash(`${meta.repoId}\0${meta.commit}\0${meta.path}\0${kind}\0${symbol}\0${start}\0${end}\0${contentHash}`),
     repoId: meta.repoId,
     commit: meta.commit,
     path: meta.path,

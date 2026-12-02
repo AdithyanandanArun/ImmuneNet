@@ -22,6 +22,7 @@ test("indexes a pinned Git tree with bounded evidence and incremental paths", ()
     put("src/main.ts", "import { greet } from './lib.js';\nexport { greet };\n");
     put("test/lib.test.ts", "import { test } from 'node:test';\ntest('greets a caller', () => { if (true) throw new Error('bad'); });\n");
     put("README.md", "# Guide\n\nOverview.\n\n## Usage\n\nUse greet.\n");
+    put("CHANGELOG.md", "## Features\n\n- Item\n\n## Features\n\n- Item\n\n## End\n");
     put("obsolete.md", "# Retired\n");
     put("node_modules/ignored/index.ts", "export const ignored = 1;");
     put("dist/generated.ts", "export const generated = 1;");
@@ -44,6 +45,10 @@ test("indexes a pinned Git tree with bounded evidence and incremental paths", ()
     assert(snapshot.chunks.some((chunk) => chunk.path === "src/main.ts" && chunk.symbol === "greet" && chunk.exported));
     assert(snapshot.chunks.some((chunk) => chunk.path === "test/lib.test.ts" && chunk.kind === "test" && chunk.symbol === "greets a caller"));
     assert(snapshot.chunks.some((chunk) => chunk.path === "README.md"));
+    const repeated = snapshot.chunks.filter((chunk) => chunk.path === "CHANGELOG.md" && chunk.symbol === "Features");
+    assert.deepEqual(repeated.map((chunk) => chunk.startLine), [1, 5]);
+    assert.equal(repeated[0]?.contentHash, repeated[1]?.contentHash);
+    assert.notEqual(repeated[0]?.id, repeated[1]?.id);
     assert(snapshot.imports.some((edge) => edge.fromPath === "src/main.ts" && edge.toPath === "src/lib.ts"));
     assert.deepEqual(snapshot.changedPaths, ["src/lib.ts"]);
     assert.deepEqual(snapshot.deletedPaths, ["obsolete.md"]);

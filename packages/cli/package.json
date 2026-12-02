@@ -5,6 +5,7 @@
   "type": "module",
   "bin": { "immunenet": "./src/cli.ts" },
   "dependencies": {
+    "@immunenet/engine": "0.1.0",
     "@immunenet/indexer": "0.1.0",
     "@immunenet/inference": "0.1.0",
     "@immunenet/ingest": "0.1.0",
