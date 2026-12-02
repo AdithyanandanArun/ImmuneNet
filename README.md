@@ -14,11 +14,12 @@ The proposed MVP focuses on JavaScript and TypeScript concurrency behaviour in N
 
 ## Project status
 
-The workspace includes the vaccine protocol, a local runner for reviewed adapters, repository indexing, and an SIE client. The first historical case replays a queued cancellation regression on two pinned p-queue revisions. Live SIE calls, transfer to independent repositories, and the release benchmark are pending.
+The workspace includes the vaccine protocol, a local runner for reviewed adapters, repository indexing, and hybrid evidence retrieval. The first historical case replays a queued cancellation regression on two pinned p-queue revisions. The same vaccine passed on Qyu using a reviewed adapter. Live SIE extraction, embedding, and reranking passed against a local server. The release benchmark is pending.
 
 - [Technical design PDF](docs/Immunenet_Technical_Design.pdf)
 - [Execution plan](docs/EXECUTION_PLAN.md)
 - [Replay the first historical case](fixtures/cases/p-queue-241-queued-abort/README.md)
+- [Replay the Qyu transfer](fixtures/transfer/queue-cancellation.md#isolated-qyu-transfer-replay)
 
 Install the workspace and verify it from the repository root:
 

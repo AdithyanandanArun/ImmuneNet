@@ -27,3 +27,22 @@ The source commit is pinned; the test run used npm's resolution of the declared 
 | p-map abort control | The previously reviewed abort behavior is map-wide. | Non-applicable control only: aborting the mapping does not prove cancellation and settlement for one queued task. |
 
 No other event-driven queue was promoted: the reviewed `async.queue` removal API is event/callback-oriented, and the source does not define per-task cancellation settlement. This record covers the named controls above and is not an exhaustive survey of every JavaScript queue package.
+
+## Isolated Qyu transfer replay
+
+`fixtures/transfer/qyu/adapter.mjs` binds the unchanged p-queue vaccine operations directly to Qyu 2.1.3. The fixture's `package-lock.json` pins the npm tarball integrity; npm reports its `gitHead` as `bb808810baa516a3b89bc62844d7611f0dc2c98e`, matching the reviewed Qyu source commit above. `Dockerfile` pins the runner base image by ID and copies in only the locked Qyu package. The run itself uses `packages/runner/src/sandbox.ts`, which creates a read-only container with networking disabled.
+
+Build the runner from the workspace lockfile, then replay from the repository root:
+
+```sh
+npm ci --include=dev --ignore-scripts
+docker build -f packages/runner/Dockerfile -t immunenet-runner:local .
+npm ci --prefix fixtures/transfer/qyu --ignore-scripts --no-audit --no-fund
+docker build --network none --build-arg RUNNER_IMAGE=immunenet-runner:local \
+  -t immunenet-qyu-transfer:bb808810 fixtures/transfer/qyu
+node fixtures/transfer/qyu/replay.ts
+```
+
+The runner verified the canonical digest of the unchanged source vaccine, `sha256:4dbf9a1dfd7d052879847de1fe12efa60111426d81f65b12ae7c92eedbb21476`. On 2026-12-02, the independently checked replay used image ID `sha256:359429a32b6562132895afab990dc8dd2494754882472899c6b9584f8b74482b`, adapter digest `sha256:a9389473af8ce91d282b72581e1397646c3dcd86709794e3b033db4e62322505`, and fixture lock digest `sha256:8c63f3246dfc01d84b2d2788317dd071e1478a85a2bc41a220980183a13d8375`. The ordinary queued-work control returned `control-queued-value`. The already-aborted job produced `AbortError` without running its callback. The output digest was `sha256:dc7baf1a426b203f79fefc0a99ad8b244912c3683432e8c6e5cdc11f4e949b9d`.
+
+This is one local functional transfer replay. It demonstrates Qyu's matching queued-job settlement behavior under the vaccine contract; it is not a claim that all runtime cancellation behavior transfers.

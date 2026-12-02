@@ -85,19 +85,19 @@ Unit tests use Node's built-in `node:test` and inject a transport with the nativ
 Official SIE documentation supports a local server without an API key:
 
 ```bash
-docker run -p 8080:8080 \
+docker run -p 127.0.0.1:8080:8080 \
   -v sie-hf-cache:/app/.cache/huggingface \
-  ghcr.io/superlinked/sie-server:latest-cpu-default
+  ghcr.io/superlinked/sie-server@sha256:ddb4e1978ce0aa849d0bea0843b5fe1f76e57e2d0b5cc907ef25401f4a79d85f
 ```
 
 Then run:
 
 ```bash
 SIE_BASE_URL=http://localhost:8080 \
-SIE_EMBED_MODEL=BAAI/bge-m3 \
+SIE_EMBED_MODEL=sentence-transformers/all-MiniLM-L6-v2 \
 SIE_EXTRACT_MODEL=urchade/gliner_multi-v2.1 \
-SIE_RERANK_MODEL=BAAI/bge-reranker-v2-m3 \
-npm run smoke
+SIE_RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2 \
+npm run smoke -w @immunenet/inference
 ```
 
-Verify the exact model IDs in the running server's catalog or SIE console before pinning them.
+The pinned image was verified on Linux amd64. The smoke returned four extraction entities, two 384-dimensional vectors, and ranked the relevant example first. This server returned neither request IDs nor usage. Models download on first use, so wait for them to load if the server returns HTTP 503 during startup.
