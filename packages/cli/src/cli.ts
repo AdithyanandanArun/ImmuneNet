@@ -7,7 +7,7 @@ import { assessApplicability, checkRepository, matchVaccineToRepository, planPro
   qualifyManifest, RegistrySyncError } from "@immunenet/engine";
 import { indexRepository } from "@immunenet/indexer";
 import { createInferenceClient, inspectEnvironment, loadInferenceConfig, ProviderError } from "@immunenet/inference";
-import { extractSourceClaims, importSource, SourceUnavailableError } from "@immunenet/ingest";
+import { draftFromManifest, extractSourceClaims, importDraft, importSource, SourceUnavailableError } from "@immunenet/ingest";
 import { digestJson, parseManifest } from "@immunenet/protocol";
 import { syncLocalRegistry } from "./registry.ts";
 import { evolvePlan, initLock, replayEvidence, verifyRepairPlan } from "./workflows.ts";
@@ -17,7 +17,8 @@ const help = `Usage: immunenet <command> [options]
   init [--repo <path>] [--force]              Create an empty immunenet.lock.json
   doctor [--json]                             Check local tools and SIE configuration
   validate <manifest.json> [--json]            Validate a vaccine and print its digest
-  import <github-url> [--extract]              Read public source evidence as JSON
+  import <github-url> [--extract] [--draft]    Read public source evidence or propose a draft as JSON
+  import <manifest.json> --draft              Import a local manifest as an unqualified draft
   index [--repo <path>] [--revision <ref>]      Inspect a pinned local Git snapshot
         [--base <ref>] [--json]
   scan --vaccine <manifest.json>               Rank evidence in a pinned local Git snapshot
@@ -133,21 +134,28 @@ async function main(args: string[]): Promise<void> {
     }
     case "import": {
       const { values, positionals } = parseArgs({
-        args: rest, allowPositionals: true, options: { extract: { type: "boolean" } },
+        args: rest, allowPositionals: true, options: {
+          extract: { type: "boolean" }, draft: { type: "boolean" },
+        },
       });
       const [reference] = positionals;
-      if (!reference || positionals.length !== 1) throw new Error("Usage: immunenet import <github-url> [--extract]");
-      const source = await importSource(reference);
-      if (!values.extract) {
-        console.log(JSON.stringify(source));
+      const usage = "Usage: immunenet import <github-url> [--extract] [--draft] or import <manifest.json> --draft";
+      if (!reference || positionals.length !== 1) throw new Error(usage);
+      if (values.draft && !/^https?:\/\//i.test(reference)) {
+        if (values.extract) throw new Error(usage);
+        console.log(JSON.stringify(draftFromManifest(JSON.parse(await readFile(reference, "utf8")))));
         return;
       }
-      const inference = await createInferenceClient({ config: loadInferenceConfig() });
+      const source = values.draft ? undefined : await importSource(reference);
+      const inference = values.extract ? await createInferenceClient({ config: loadInferenceConfig() }) : undefined;
       try {
-        const extracted = await extractSourceClaims(source, inference);
-        console.log(JSON.stringify({ source, extracted }));
+        if (source) {
+          console.log(JSON.stringify(inference ? { source, extracted: await extractSourceClaims(source, inference) } : source));
+        } else {
+          console.log(JSON.stringify(await importDraft(reference, { inference })));
+        }
       } finally {
-        await inference.close();
+        await inference?.close();
       }
       return;
     }

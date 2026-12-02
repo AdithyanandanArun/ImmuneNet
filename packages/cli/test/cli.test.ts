@@ -24,6 +24,18 @@ test("validate returns the pinned historical manifest digest as JSON", () => {
   assert.equal(invalid.stdout, "");
 });
 
+test("import --draft retains a local manifest as unqualified evidence", () => {
+  const result = cli("import", fixture, "--draft");
+  assert.equal(result.status, 0, result.stderr);
+  const output = JSON.parse(result.stdout);
+  const manifest = JSON.parse(readFileSync(fixture, "utf8"));
+  assert.equal(output.draft.status, "UNQUALIFIED");
+  assert.deepEqual(output.draft.manifest, manifest);
+  assert.equal(output.evidence.manifestDigest, vaccineDigest(manifest));
+  assert.equal(output.evidence.revisions.basis, "DECLARED_MANIFEST");
+  assert.equal(cli("import", fixture, "--draft", "--extract").status, 3);
+});
+
 test("index checks an immutable local snapshot through the CLI", () => {
   const result = cli("index", "--repo", repository, "--revision", "HEAD", "--json");
   assert.equal(result.status, 0, result.stderr);

@@ -37,6 +37,14 @@ npm run verify
 
 Run `npm exec --offline -- immunenet --help` for the CLI or `npm run pack:cli` for an installable local tarball. The [MCP server](packages/mcp/README.md) exposes discovery, inspection and approved local checks to a client over stdio. Import reads public GitHub issues and pull requests. The optional `--extract` flag uses SIE to suggest source-backed fields.
 
+To propose a private draft from the queued-cancellation case, run
+
+```sh
+npm exec --offline -- immunenet import https://github.com/sindresorhus/p-queue/issues/241 --draft > draft.json
+```
+
+The JSON contains an unqualified schedule proposal, source citations, candidate revision pins, changed-file evidence, and review gaps. Claim offsets refer to the normalized title followed by two newlines and the body excerpt. The initial schedule generator covers already-aborted queued work with a reported pending promise and an expected `AbortError`. Other reports still produce the evidence bundle. Add `--extract` to augment the draft with SIE source spans, or pass an existing manifest path with `--draft` to record its digest and declared revisions. Review attribution and the proposed schedule, then supply an adapter and replay plan to qualify the candidate separately.
+
 `scan --vaccine <manifest.json> --repo <path>` ranks evidence in a pinned Git revision using local lexical search. The optional `--sie` flag sends eligible excerpts to the configured SIE endpoint for dense retrieval and reranking. Scan results list source spans for applicability review.
 
 `sync --registry <origin> --key <public.pem> --repo <path>` checks registry changes against the pinned Ed25519 public key. It caches manifests whose digests are approved in the repository's `immunenet.lock.json`. A minimal lock is `{"schema_version":1,"vaccines":[{"digest":"sha256:…"}]}`. Sync reports revoked or unavailable pinned digests with exit code 2 and removes revoked manifests from its cache.
