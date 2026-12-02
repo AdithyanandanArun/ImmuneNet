@@ -34,7 +34,7 @@ After building the two source images and the [Qyu transfer image](../../transfer
 mkdir -p .immunenet/runs
 node fixtures/cases/p-queue-241-queued-abort/qualification-plan.ts > .immunenet/runs/queue-qualification-plan.json
 npm exec --offline -- immunenet qualify fixtures/cases/p-queue-241-queued-abort/vaccine.json \
-  --plan .immunenet/runs/queue-qualification-plan.json
+  --plan .immunenet/runs/queue-qualification-plan.json > .immunenet/runs/queue-qualification.json
 ```
 
 The CLI retains the highest level earned when a later stage fails. Level 1 requires three matching buggy-revision failures with passing controls. Level 2 also requires three matching corrected-revision passes. Level 3 adds three matching runs against the independent target, with valid controls. The plan can omit later stages to request a narrower check.

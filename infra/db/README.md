@@ -1,6 +1,6 @@
 # ImmuneNet database
 
-Apply `001_initial.sql` once to a fresh PostgreSQL 17 database with pgvector. The migration uses a dedicated `immunenet` schema. It creates no login roles and grants no schema, table, or function access to `PUBLIC`.
+Apply the migrations in numeric order to a fresh PostgreSQL 17 database with pgvector. They use a dedicated `immunenet` schema and grant no schema, table, or function access to `PUBLIC`.
 
 The service must validate and canonicalize each manifest before inserting it. PostgreSQL verifies that the stored text matches the manifest and the submitted SHA-256 digest. A registry transition consumes the matching approval, checks publication eligibility, and records the audit event and change cursor in one transaction. The service signs and verifies registry changes. The signature field in this migration stores the signature supplied by the service.
 
@@ -16,6 +16,7 @@ docker run --rm -d --network none --name immunenet-db-smoke \
   pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
 docker exec immunenet-db-smoke pg_isready -U postgres
 docker exec -i immunenet-db-smoke psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < infra/db/001_initial.sql
+docker exec -i immunenet-db-smoke psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < infra/db/002_public_registry.sql
 docker exec -i immunenet-db-smoke psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < infra/db/smoke.sql
 docker stop immunenet-db-smoke
 ```

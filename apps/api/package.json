@@ -1,0 +1,9 @@
+{
+  "name": "@immunenet/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node src/server.ts" },
+  "dependencies": { "pg": "8.23.1" },
+  "devDependencies": { "@immunenet/protocol": "0.1.0", "@types/pg": "8.23.1" }
+}

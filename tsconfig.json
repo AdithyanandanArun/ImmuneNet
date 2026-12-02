@@ -10,6 +10,6 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["packages/**/*.ts", "fixtures/**/*.ts"],
+  "include": ["apps/**/*.ts", "packages/**/*.ts", "fixtures/**/*.ts"],
   "exclude": ["**/dist", "**/node_modules"]
 }
