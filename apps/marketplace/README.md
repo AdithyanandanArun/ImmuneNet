@@ -3,3 +3,15 @@
 Start the [registry API](../api/README.md), then run `npm run start -w @immunenet/marketplace` and open `http://127.0.0.1:4200`.
 
 Set `IMMUNENET_API_URL` to use a different registry API. `IMMUNENET_MARKETPLACE_PORT` changes the listener port, and `IMMUNENET_MARKETPLACE_HOST` changes its bind address (default `127.0.0.1`). Explore lists qualified releases from the registry. A vaccine detail page shows its contract, controls, evidence summaries, and digest.
+
+| Page | What it shows |
+| --- | --- |
+| `/repositories` | Registered repositories, snapshots, and vaccine subscriptions |
+| `/jobs` | Job status, recorded events, and redacted results |
+| `/runs/<run-id>` | Result and evidence digests for a recorded run |
+| `/patches` | Search by finding ID to review a repair's digest, verification, and approval state. Diff text appears when the API provides it. |
+| `/publish` | Look up a public version and get commands for drafting, review, approval, and publication |
+
+For the organization pages, set `IMMUNENET_MARKETPLACE_API_TOKEN` to a token with the `read` scope. The instance serves that organization's data to any visitor who can reach it, so use this configuration on a trusted local listener. Leave the token unset on a public instance. Registry writes use separately scoped credentials through the [API](../api/README.md).
+
+Run the marketplace route tests with `node --test apps/marketplace/test/*.test.ts`.
