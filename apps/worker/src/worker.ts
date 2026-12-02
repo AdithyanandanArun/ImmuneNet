@@ -5,11 +5,9 @@ import pg from "pg";
 import type { Pool } from "pg";
 import { loadConfig } from "./config.ts";
 import type { WorkerConfig } from "./config.ts";
-import { checkHandler } from "./check-handler.ts";
+import { createCheckHandler } from "./check-handler.ts";
 import type { Job, JobHandlers, NextState } from "./jobs.ts";
 import { Metrics } from "./metrics.ts";
-
-const defaultHandlers: JobHandlers = { check: checkHandler };
 
 type SettledState = "queued" | NextState;
 
@@ -61,7 +59,7 @@ export class LeasedWorker {
       statement_timeout: 30_000,
     });
     this.ownsPool = options.pool === undefined;
-    this.handlers = options.handlers ?? defaultHandlers;
+    this.handlers = options.handlers ?? { check: createCheckHandler(options.config.checkRoots) };
     this.retryDelaySeconds = options.retryDelaySeconds ?? 1;
     this.serveMetrics = options.serveMetrics ?? true;
     this.shutdownGraceMs = options.shutdownGraceMs ?? Math.min(options.config.leaseSeconds * 1_000, 10_000);

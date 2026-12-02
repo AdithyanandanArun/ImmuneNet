@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { dirname, relative, isAbsolute } from "node:path";
 import { checkRepository } from "@immunenet/engine";
 import type { JobHandler } from "./jobs.ts";
 
@@ -34,9 +34,49 @@ export function parseCheckInput(input: unknown): CheckInput {
   return { repoPath: repoPath!, revision: revision!, lockPath: lockPath!, ...(base === undefined ? {} : { base }) };
 }
 
-export const checkHandler: JobHandler = async (input) => {
-  const payload = parseCheckInput(input);
-  const lockPath = resolve(payload.lockPath);
+/** Resolves symlinks and accepts the path only if it lies inside one of the approved roots. */
+async function within(path: string, approved: readonly string[]): Promise<string | undefined> {
+  let real: string;
+  try {
+    real = await realpath(path);
+  } catch {
+    return undefined;
+  }
+  for (const root of approved) {
+    let realRoot: string;
+    try {
+      realRoot = await realpath(root);
+    } catch {
+      continue;
+    }
+    const rel = relative(realRoot, real);
+    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) return real;
+  }
+  return undefined;
+}
+
+/**
+ * Job payloads are submitted through the API, so the repository and the lock must come from directories the
+ * operator approved. The lock decides which adapters run; an arbitrary lock path would let a job submitter choose
+ * them. Invalid or out-of-scope payloads fail terminally instead of retrying.
+ */
+export function createCheckHandler(roots: { repos: readonly string[]; locks: readonly string[] }): JobHandler {
+  return async (input) => {
+    let payload: CheckInput;
+    try {
+      payload = parseCheckInput(input);
+    } catch {
+      return { state: "failed", outcome: { code: "INVALID_CHECK_PAYLOAD" } };
+    }
+    const repoPath = await within(payload.repoPath, roots.repos);
+    const lockPath = await within(payload.lockPath, roots.locks);
+    if (!repoPath || !lockPath) return { state: "failed", outcome: { code: "PATH_NOT_ALLOWED" } };
+    return runCheck({ ...payload, repoPath, lockPath });
+  };
+}
+
+async function runCheck(payload: CheckInput) {
+  const { lockPath } = payload;
   const lock: unknown = JSON.parse(await readFile(lockPath, "utf8"));
   const result = await checkRepository({
     repoPath: payload.repoPath,
@@ -57,5 +97,5 @@ export const checkHandler: JobHandler = async (input) => {
       ...(outputDigest === undefined ? {} : { outputDigest }),
     })),
   };
-  return { state: result.exitCode === 0 ? "succeeded" : "failed", outcome };
-};
+  return { state: result.exitCode === 0 ? "succeeded" as const : "failed" as const, outcome };
+}

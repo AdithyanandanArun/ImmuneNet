@@ -58,6 +58,7 @@ function configFor(orgId: string, overrides: Partial<WorkerConfig> = {}): Worker
     workerId: randomUUID(),
     leaseSeconds: 5,
     pollMs: 10,
+    checkRoots: { repos: [], locks: [] },
     maxConcurrency: 2,
     port: 1,
     ...overrides,

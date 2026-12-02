@@ -8,6 +8,18 @@ export interface WorkerConfig {
   pollMs: number;
   maxConcurrency: number;
   port: number;
+  /** Operator-approved directories that check jobs may read repositories and locks from. */
+  checkRoots: { repos: string[]; locks: string[] };
+}
+
+function roots(env: NodeJS.ProcessEnv, name: string): string[] {
+  const raw = env[name]?.trim();
+  if (!raw) return [];
+  const entries = raw.split(":").filter(Boolean);
+  if (entries.length > 16 || entries.some((entry) => !entry.startsWith("/") || entry.length > 4_096)) {
+    throw new Error(`${name} must be a colon-separated list of at most 16 absolute paths`);
+  }
+  return entries;
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -51,6 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
     leaseSeconds: integer(env, "LEASE_SECONDS", 60, 1, 600),
     pollMs: integer(env, "POLL_MS", 1_000, 10, 60_000),
     maxConcurrency: integer(env, "MAX_CONCURRENCY", 4, 1, 32),
-    port: integer(env, "WORKER_PORT", 4_200, 1, 65_535),
+    port: integer(env, "WORKER_PORT", 4_300, 1, 65_535),
+    checkRoots: { repos: roots(env, "WORKER_REPO_ROOTS"), locks: roots(env, "WORKER_LOCK_ROOTS") },
   };
 }
