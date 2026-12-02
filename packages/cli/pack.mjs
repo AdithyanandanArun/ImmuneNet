@@ -1,0 +1,79 @@
+import { execFileSync } from "node:child_process";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const destination = resolve(process.argv[2] ?? join(root, "dist"));
+const internal = "@immunenet/";
+const packages = new Map();
+const dependencies = {};
+const imports = {};
+
+async function collect(name) {
+  if (packages.has(name)) return;
+  const folder = name.slice(internal.length);
+  const metadata = JSON.parse(await readFile(join(root, "packages", folder, "package.json"), "utf8"));
+  const staged = folder === "cli" ? "src" : `packages/${folder}/src`;
+  packages.set(name, { folder, staged, metadata });
+  const exports = typeof metadata.exports === "string" ? { ".": metadata.exports } : metadata.exports ?? {};
+  for (const [entry, target] of Object.entries(exports)) {
+    const source = typeof target === "string" ? target : target.default;
+    const specifier = `#immunenet/${folder}${entry.slice(1)}`;
+    imports[specifier] = `./packages/${folder}/${source.slice(2).replace(/\.ts$/, ".js")}`;
+  }
+  for (const [dependency, version] of Object.entries(metadata.dependencies ?? {})) {
+    if (dependency.startsWith(internal)) {
+      await collect(dependency);
+    } else {
+      if (dependencies[dependency] && dependencies[dependency] !== version) {
+        throw new Error(`Conflicting runtime versions for ${dependency}`);
+      }
+      dependencies[dependency] = version;
+    }
+  }
+}
+
+function rewriteImports(code, filename) {
+  const source = ts.createSourceFile(filename, code, ts.ScriptTarget.ESNext);
+  for (const statement of [...source.statements].reverse()) {
+    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
+    const specifier = statement.moduleSpecifier;
+    if (!specifier || !ts.isStringLiteral(specifier) || !specifier.text.startsWith(internal)) continue;
+    const alias = `#immunenet/${specifier.text.slice(internal.length)}`;
+    if (!imports[alias]) throw new Error(`Missing packaged export for ${specifier.text}`);
+    code = code.slice(0, specifier.getStart(source)) + JSON.stringify(alias) + code.slice(specifier.end);
+  }
+  return code;
+}
+
+await collect("@immunenet/cli");
+const staging = await mkdtemp(join(tmpdir(), "immunenet-pack-"));
+try {
+  for (const { folder, staged } of packages.values()) {
+    const compiled = join(root, "dist", "packages", folder, "src");
+    for (const file of await readdir(compiled, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile() || !file.name.endsWith(".js")) continue;
+      const input = join(file.parentPath, file.name);
+      const output = join(staging, staged, input.slice(compiled.length + 1));
+      await mkdir(dirname(output), { recursive: true });
+      await writeFile(output, rewriteImports(await readFile(input, "utf8"), file.name));
+    }
+  }
+  const { name, version } = packages.get("@immunenet/cli").metadata;
+  await writeFile(join(staging, "package.json"), JSON.stringify({
+    name, version, private: true, type: "module", license: "MIT",
+    engines: { node: "^24.23.0 || ^26.0.0" },
+    bin: { immunenet: "./src/cli.js" }, imports, dependencies,
+  }, null, 2) + "\n");
+  await chmod(join(staging, "src", "cli.js"), 0o755);
+  await copyFile(join(root, "LICENSE"), join(staging, "LICENSE"));
+  await mkdir(destination, { recursive: true });
+  const output = execFileSync("npm", ["pack", staging, "--ignore-scripts", "--json", "--pack-destination", destination], { encoding: "utf8" });
+  const result = JSON.parse(output);
+  console.log(join(destination, (result[name] ?? result[0]).filename));
+} finally {
+  await rm(staging, { recursive: true, force: true });
+}

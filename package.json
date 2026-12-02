@@ -12,7 +12,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"packages/**/*.test.ts\"",
+    "test": "node --test \"packages/**/*.test.ts\" \"apps/marketplace/test/*.test.ts\"",
+    "pack:cli": "npm run build && node packages/cli/pack.mjs",
     "verify": "npm run typecheck && npm run build && npm test && node -e \"console.log('Immunenet verification passed')\""
   },
   "devDependencies": {
