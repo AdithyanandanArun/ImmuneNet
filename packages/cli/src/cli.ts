@@ -10,9 +10,11 @@ import { createInferenceClient, inspectEnvironment, loadInferenceConfig, Provide
 import { extractSourceClaims, importSource, SourceUnavailableError } from "@immunenet/ingest";
 import { digestJson, parseManifest } from "@immunenet/protocol";
 import { syncLocalRegistry } from "./registry.ts";
+import { evolvePlan, initLock, replayEvidence, verifyRepairPlan } from "./workflows.ts";
 
 const help = `Usage: immunenet <command> [options]
 
+  init [--repo <path>] [--force]              Create an empty immunenet.lock.json
   doctor [--json]                             Check local tools and SIE configuration
   validate <manifest.json> [--json]            Validate a vaccine and print its digest
   import <github-url> [--extract]              Read public source evidence as JSON
@@ -26,6 +28,9 @@ const help = `Usage: immunenet <command> [options]
   check --lock <immunenet.lock.json>         Run approved checks at the exact repository revision
         [--repo <path>] [--revision <ref>] [--changed --base <ref>] [--json]
   protect --task <text> --vaccine <path>    Suggest relevant checks from local manifests
+  replay <evidence.json>                      Re-run one recorded sandbox run and compare its output
+  repair --plan <plan.json>                   Verify a reviewed repair against its witness and checks
+  evolve --plan <plan.json>                   Search reviewed mutations and print the JSON result
   --help                                      Show command help
   --version                                   Show the CLI version`;
 
@@ -47,6 +52,41 @@ async function main(args: string[]): Promise<void> {
 
   const [command, ...rest] = args;
   switch (command) {
+    case "init": {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        allowPositionals: true,
+        options: { repo: { type: "string", default: "." }, force: { type: "boolean" } },
+      });
+      if (positionals.length !== 0) throw new Error("Usage: immunenet init [--repo <path>] [--force]");
+      console.log(JSON.stringify(await initLock(values.repo, Boolean(values.force))));
+      return;
+    }
+    case "replay": {
+      const { positionals } = parseArgs({ args: rest, allowPositionals: true });
+      const [evidencePath] = positionals;
+      if (!evidencePath || positionals.length !== 1) throw new Error("Usage: immunenet replay <evidence.json>");
+      const outcome = await replayEvidence(evidencePath);
+      console.log(JSON.stringify(outcome.output));
+      process.exitCode = outcome.exitCode;
+      return;
+    }
+    case "repair": {
+      const { values, positionals } = parseArgs({ args: rest, options: { plan: { type: "string" } } });
+      if (!values.plan || positionals.length !== 0) throw new Error("Usage: immunenet repair --plan <plan.json>");
+      const outcome = await verifyRepairPlan(values.plan);
+      console.log(JSON.stringify(outcome.output));
+      process.exitCode = outcome.exitCode;
+      return;
+    }
+    case "evolve": {
+      const { values, positionals } = parseArgs({ args: rest, options: { plan: { type: "string" } } });
+      if (!values.plan || positionals.length !== 0) throw new Error("Usage: immunenet evolve --plan <plan.json>");
+      const outcome = await evolvePlan(values.plan);
+      console.log(JSON.stringify(outcome.output));
+      process.exitCode = outcome.exitCode;
+      return;
+    }
     case "doctor": {
       const { values } = parseArgs({ args: rest, options: { json: { type: "boolean" } } });
       const presence = inspectEnvironment();
