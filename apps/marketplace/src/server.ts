@@ -31,7 +31,7 @@ async function route(url: URL): Promise<Page> {
   if (pathname.startsWith("/jobs/")) return jobPage(segment(pathname, "/jobs/") ?? "");
   if (pathname.startsWith("/runs/")) return runPage(segment(pathname, "/runs/") ?? "");
   if (pathname === "/patches") return patchLookupPage(url);
-  if (pathname.startsWith("/patches/")) return patchPage(segment(pathname, "/patches/") ?? "");
+  if (pathname.startsWith("/patches/")) return patchPage(segment(pathname, "/patches/") ?? "", url.searchParams.get("digest"));
   if (pathname === "/publish") return publishPage(url);
   return notFoundPage();
 }

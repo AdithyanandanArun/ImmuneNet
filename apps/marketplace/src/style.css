@@ -124,6 +124,9 @@ dd { margin: 0; color: #e0ebef; font-size: .88rem; overflow-wrap: anywhere; }
 .subscription-list code { overflow-wrap: anywhere; color: #d3e1e5; }
 .subscription-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; }
 .result-block, .diff { overflow-x: auto; margin: 0; padding: .9rem; border: 1px solid #2b4151; border-radius: 7px; background: #091722; color: #d6e5e9; font-family: var(--mono); font-size: .8rem; line-height: 1.55; white-space: pre; }
+.diff-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+.diff-columns h3 { margin-bottom: .4rem; }
+@media (max-width: 540px) { .diff-columns { grid-template-columns: minmax(0, 1fr); } }
 .diff-line { display: block; min-height: 1.55em; padding: 0 .4rem; margin: 0 -.4rem; }
 .diff-add { background: #0f3a33; color: #a8f5df; }
 .diff-del { background: #3d2024; color: #ffc4c6; }

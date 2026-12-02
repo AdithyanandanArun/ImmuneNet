@@ -423,7 +423,7 @@ describe("organization pages with a read token", () => {
     assert.equal(redirect.headers.get("location"), `/patches/${PATCH_ID}`);
     const invalid = await send(main.base, "/patches?id=garbage");
     assert.equal(invalid.status, 422);
-    assert.match(invalid.body, /Patch IDs are UUIDs/);
+    assert.match(invalid.body, /Finding IDs are UUIDs/);
   });
 
   test("repair review without diff text says so, shows the digest, and has no approve control", async () => {
@@ -441,6 +441,8 @@ describe("organization pages with a read token", () => {
     const reply = await send(main.base, `/patches/${PATCH_WITH_DIFF}`);
     assert.equal(reply.status, 200);
     assert.match(reply.body, /<pre class="diff"/);
+    assert.match(reply.body, /aria-label="Patch before"/);
+    assert.match(reply.body, /aria-label="Patch after"/);
     assert.match(reply.body, /diff-add/);
     assert.match(reply.body, /diff-del/);
     assert.match(reply.body, /diff-hunk/);

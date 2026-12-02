@@ -60,7 +60,7 @@ test("write, control, job and signature routes use real disposable Postgres", { 
     const connectedDb = db;
     assert.ok(connectedDb);
     phase = "migrations";
-    for (const file of ["001_initial.sql", "002_public_registry.sql", "004_api.sql"]) {
+    for (const file of ["001_initial.sql", "002_public_registry.sql", "004_api.sql", "005_review_evidence.sql"]) {
       await connectedDb.query(await readFile(new URL(`../../../infra/db/${file}`, import.meta.url), "utf8"));
     }
     const [{ id: org }] = (await connectedDb.query("INSERT INTO immunenet.organizations(slug) VALUES($1) RETURNING id", [`api-${name}`])).rows;
@@ -185,6 +185,43 @@ test("write, control, job and signature routes use real disposable Postgres", { 
     const cancelled = await request(`/api/v1/jobs/${createdJob.body.id}/cancel`, tokens.writer, {}, "job-cancel");
     assert.equal(cancelled.body.state, "cancelled");
     assert.equal((await request(`/api/v1/jobs/${createdJob.body.id}`, tokens.writer)).body.state, "cancelled");
+
+    phase = "repository and repair evidence";
+    const [{ id: repoId }] = (await connectedDb.query(
+      "INSERT INTO immunenet.repositories(org_id,repo_ref) VALUES($1,'owner/repo') RETURNING id", [org],
+    )).rows;
+    const oldSha = "f".repeat(40);
+    const currentSha = "a".repeat(40);
+    await connectedDb.query(`INSERT INTO immunenet.snapshots(org_id,repo_id,commit_sha,index_status,created_at)
+      VALUES($1,$2,$3,'ready',now()-interval '1 minute'),($1,$2,$4,'ready',now())`, [org, repoId, oldSha, currentSha]);
+    await connectedDb.query("INSERT INTO immunenet.subscriptions(org_id,repo_id,digest,enforced) VALUES($1,$2,$3,true)", [org, repoId, digest]);
+    const repo = await request(`/api/v1/repositories/${repoId}`, tokens.writer);
+    assert.equal(repo.body.latestSnapshot.commitSha, currentSha);
+    assert.deepEqual(repo.body.subscriptions, [{ digest, enforced: true }]);
+    const [{ id: runId }] = (await connectedDb.query(`INSERT INTO immunenet.runs(org_id,job_id,snapshot_id,manifest_digest,adapter_digest,outcome,bundle_digest)
+      VALUES($1,$2,$3,$4,$5,'FAIL',$5) RETURNING id`, [org, createdJob.body.id, repo.body.latestSnapshot.id, digest, evidenceDigest])).rows;
+    assert.equal((await request(`/api/v1/runs/${runId}`, tokens.writer)).body.outcome, "FAIL");
+    const [{ id: findingId }] = (await connectedDb.query(`INSERT INTO immunenet.findings(org_id,run_id,oracle_id,target_sha)
+      VALUES($1,$2,'settles',$3) RETURNING id`, [org, runId, currentSha])).rows;
+    const diff = "@@ -1 +1 @@\n-before\n+after\n";
+    const diffDigest = `sha256:${createHash("sha256").update(diff).digest("hex")}`;
+    const verification = { frozen: { manifestDigest: digest }, targetChecks: [{ exitCode: 0 }] };
+    await assert.rejects(connectedDb.query(`INSERT INTO immunenet.patches(org_id,finding_id,diff_digest,verification_state,diff)
+      VALUES($1,$2,$3,'verified','changed')`, [org, findingId, diffDigest]), { code: "23514" });
+    await connectedDb.query(`INSERT INTO immunenet.patches(org_id,finding_id,diff_digest,verification_state,diff,verification)
+      VALUES($1,$2,$3,'verified',$4,$5),($1,$2,$6,'pending',NULL,NULL)`, [org, findingId, diffDigest, diff, verification, evidenceDigest]);
+    const patchPath = `/api/v1/patches/${findingId}`;
+    assert.equal((await request(patchPath, tokens.writer)).body.code, "PATCH_DIGEST_REQUIRED");
+    const exactPatch = `${patchPath}?digest=${encodeURIComponent(diffDigest)}`;
+    const repairReview = await request(exactPatch, tokens.writer);
+    assert.equal(repairReview.body.diff, diff);
+    assert.deepEqual(repairReview.body.verification, verification);
+    assert.equal(repairReview.body.approved, false);
+    const repairApproval = await request("/api/v1/approvals", tokens.reviewer, {
+      actorId: actor, action: "repair_pr", target: diffDigest, expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }, "approve-repair");
+    assert.equal(repairApproval.status, 201);
+    assert.equal((await request(exactPatch, tokens.writer)).body.approved, true);
     assert.ok(responses.every((text) => !Object.values(tokens).some((token) => text.includes(token))), "no response contains a bearer token");
   } catch (error) {
     console.error(`API integration test failed during ${phase}`, error);

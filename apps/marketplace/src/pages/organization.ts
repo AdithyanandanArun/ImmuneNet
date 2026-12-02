@@ -22,6 +22,7 @@ type Patch = {
   targetSha: string;
   approved: boolean;
   diff?: unknown;
+  verification?: { frozen?: unknown; targetChecks?: unknown } | null;
 };
 
 const SENSITIVE_KEY = /token|secret|password|passwd|authorization|credential|cookie|api[-_]?key|private/i;
@@ -43,15 +44,22 @@ export function redact(value: unknown, depth = 0): unknown {
 export function renderDiff(diff: string): string {
   const truncated = diff.length > MAX_DIFF_CHARS;
   const text = truncated ? diff.slice(0, MAX_DIFF_CHARS) : diff;
-  // Lines are block-level spans, so joining with "" avoids extra blank lines inside <pre>.
-  const lines = text.split("\n").map((line) => {
+  const before: string[] = [];
+  const after: string[] = [];
+  for (const line of text.split("\n")) {
     const kind = line.startsWith("+++") || line.startsWith("---") ? "diff-file"
       : line.startsWith("@@") ? "diff-hunk"
         : line.startsWith("+") ? "diff-add"
           : line.startsWith("-") ? "diff-del" : "diff-context";
-    return `<span class="diff-line ${kind}">${escapeHtml(line)}</span>`;
-  }).join("");
-  return `<pre class="diff" tabindex="0" aria-label="Patch diff">${lines}</pre>${truncated ? `<p class="muted">Diff truncated at ${MAX_DIFF_CHARS} characters.</p>` : ""}`;
+    const content = `<span class="diff-line ${kind}">${escapeHtml(line)}</span>`;
+    const spacer = '<span class="diff-line" aria-hidden="true"></span>';
+    before.push(kind === "diff-add" ? spacer : content);
+    after.push(kind === "diff-del" ? spacer : content);
+  }
+  return `<div class="diff-columns">
+    <section><h3>Before</h3><pre class="diff" tabindex="0" aria-label="Patch before">${before.join("")}</pre></section>
+    <section><h3>After</h3><pre class="diff" tabindex="0" aria-label="Patch after">${after.join("")}</pre></section>
+  </div>${truncated ? `<p class="muted">Diff truncated at ${MAX_DIFF_CHARS} characters.</p>` : ""}`;
 }
 
 const tokenMissing = (subject: string): Page => tokenRequired(subject);
@@ -184,32 +192,45 @@ export async function runPage(id: string): Promise<Page> {
 
 export function patchLookupPage(url: URL): Page {
   const raw = url.searchParams.get("id")?.trim() ?? "";
-  if (raw && isUuid(raw)) return { status: 302, html: "", location: `/patches/${encodeURIComponent(raw)}` };
-  const invalid = raw !== "";
-  const body = `<section class="page-heading"><p class="eyebrow">REPAIR REVIEW</p><h1>Open a patch</h1><p>Enter the patch ID for a finding to review its diff, digest, and approval status. This view is read-only.</p></section>
-    ${invalid ? notice("Invalid patch ID", `<p>Patch IDs are UUIDs.</p>`, "error") : ""}
+  const digest = url.searchParams.get("digest")?.trim() ?? "";
+  const invalidId = raw !== "" && !isUuid(raw);
+  const invalidDigest = digest !== "" && !digestPattern.test(digest);
+  if (isUuid(raw) && !invalidDigest) {
+    const query = digest ? `?digest=${encodeURIComponent(digest)}` : "";
+    return { status: 302, html: "", location: `/patches/${encodeURIComponent(raw)}${query}` };
+  }
+  const body = `<section class="page-heading"><h1>Open a patch</h1><p>Enter the finding ID to review its patch. If the finding has multiple patches, include the exact patch digest.</p></section>
+    ${invalidId ? notice("Invalid finding ID", `<p>Finding IDs are UUIDs.</p>`, "error") : ""}
+    ${invalidDigest ? notice("Invalid patch digest", `<p>Enter a SHA-256 digest with the <code>sha256:</code> prefix.</p>`, "error") : ""}
     <form class="lookup-form" action="/patches" method="get" role="search">
-      <label>Patch ID<input name="id" value="${escapeHtml(raw)}" placeholder="00000000-0000-4000-8000-000000000000" autocomplete="off" spellcheck="false"></label>
+      <label>Finding ID<input name="id" value="${escapeHtml(raw)}" required autocomplete="off" spellcheck="false"></label>
+      <label>Patch digest (optional)<input name="digest" value="${escapeHtml(digest)}" pattern="sha256:[a-f0-9]{64}" autocomplete="off" spellcheck="false"></label>
       <button class="button" type="submit">Open patch</button>
     </form>`;
-  return { status: invalid ? 422 : 200, html: layout("Repair review", body, "patches") };
+  return { status: invalidId || invalidDigest ? 422 : 200, html: layout("Repair review", body, "patches") };
 }
 
-export async function patchPage(id: string): Promise<Page> {
+export async function patchPage(id: string, digest: string | null): Promise<Page> {
   if (!hasApiToken()) return tokenMissing("Patch");
   if (!isUuid(id)) return notFound("Patch");
   try {
-    const { data: patch } = await registryGet<Patch>(`/api/v1/patches/${encodeURIComponent(id)}`, { authenticated: true });
+    const query = digest === null ? "" : `?digest=${encodeURIComponent(digest)}`;
+    const { data: patch } = await registryGet<Patch>(`/api/v1/patches/${encodeURIComponent(id)}${query}`, { authenticated: true });
     const diffHtml = typeof patch.diff === "string"
       ? renderDiff(patch.diff)
       : `<p class="muted">The registry returns the patch digest but not the diff text for this patch, so the diff body is not shown here. Compare the digest with the patch artifact before approving.</p>`;
     const approvalHtml = patch.approved
       ? badge("approved", "Repair approval recorded")
       : badge("pending", "No repair approval recorded");
+    const verification = [
+      ["Frozen evidence hashes", patch.verification?.frozen],
+      ["Target checks", patch.verification?.targetChecks],
+    ].filter(([, value]) => value != null).map(([label, value]) =>
+      `<section class="detail-panel"><h2>${escapeHtml(label)}</h2><pre class="result-block" tabindex="0" aria-label="${escapeHtml(label)}">${escapeHtml(JSON.stringify(redact(value), null, 2))}</pre></section>`).join("");
     const body = `<p class="breadcrumb"><a href="/patches">Repair review</a><span aria-hidden="true">/</span><span class="mono">${escapeHtml(patch.findingId)}</span></p>
       <section class="detail-heading"><div><p class="eyebrow">FINDING / ${escapeHtml(patch.oracleId)}</p><h1>Proposed repair</h1></div><div class="heading-status">${approvalHtml}</div></section>
       <div class="detail-grid"><div class="detail-main">
-        <section class="detail-panel"><h2>Diff</h2>${diffHtml}</section>
+        <section class="detail-panel"><h2>Diff</h2>${diffHtml}</section>${verification}
       </div><aside class="detail-side">
         <section class="detail-panel"><p class="eyebrow">PATCH</p><h2>Digest</h2><code class="digest-code">${escapeHtml(patch.diffDigest)}</code>
           <dl class="meta-grid"><div><dt>Verification</dt><dd>${badge(patch.verificationState)}</dd></div><div><dt>Target SHA</dt><dd class="mono break-word">${escapeHtml(patch.targetSha)}</dd></div></dl></section>
@@ -220,6 +241,10 @@ export async function patchPage(id: string): Promise<Page> {
       </aside></div>`;
     return { status: 200, html: layout("Proposed repair", body, "patches") };
   } catch (error) {
+    if (error instanceof RegistryError && error.status === 409) {
+      const body = notice("Several patches match this finding", '<p>Enter the exact patch digest to choose a repair.</p><a href="/patches">Open patch lookup</a>', "warning");
+      return { status: 409, html: layout("Choose a patch", body, "patches") };
+    }
     return upstreamPage(error, "Patch", "patches");
   }
 }

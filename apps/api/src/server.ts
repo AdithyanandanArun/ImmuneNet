@@ -220,7 +220,7 @@ async function scopedGet(pathname: string, params: URLSearchParams, actor: Actor
   if (repository?.[1] && uuid(repository[1])) {
     const { rows: [repo] } = await pool.query(`SELECT r.id,r.repo_ref AS "repoRef",
       (SELECT jsonb_build_object('id',s.id,'commitSha',s.commit_sha,'lockDigest',s.lock_digest,'indexStatus',s.index_status)
-       FROM immunenet.snapshots s WHERE s.repo_id=r.id ORDER BY s.commit_sha DESC LIMIT 1) AS "latestSnapshot",
+       FROM immunenet.snapshots s WHERE s.repo_id=r.id ORDER BY s.created_at DESC,s.id DESC LIMIT 1) AS "latestSnapshot",
       coalesce((SELECT jsonb_agg(jsonb_build_object('digest',sub.digest,'enforced',sub.enforced) ORDER BY sub.digest)
        FROM immunenet.subscriptions sub WHERE sub.repo_id=r.id),'[]'::jsonb) AS subscriptions
       FROM immunenet.repositories r WHERE r.org_id=$1 AND r.id=$2`, [actor.orgId, repository[1]]);
@@ -235,12 +235,17 @@ async function scopedGet(pathname: string, params: URLSearchParams, actor: Actor
   }
   const patch = /^\/api\/v1\/patches\/([^/]+)$/.exec(pathname);
   if (patch?.[1] && uuid(patch[1])) {
-    const { rows: [row] } = await pool.query(`SELECT p.finding_id AS "findingId",p.diff_digest AS "diffDigest",p.verification_state AS "verificationState",
-      f.oracle_id AS "oracleId",f.target_sha AS "targetSha",
-      EXISTS(SELECT 1 FROM immunenet.approvals a WHERE a.org_id=p.org_id AND a.digest=p.diff_digest AND a.action='repair_pr' AND a.used_at IS NOT NULL) AS "approved"
-      FROM immunenet.patches p JOIN immunenet.findings f USING(org_id,finding_id) WHERE p.org_id=$1 AND p.finding_id=$2`, [actor.orgId, patch[1]]);
-    if (!row) fail(404, "NOT_FOUND", "Patch was not found");
-    return row;
+    const digest = params.get("digest");
+    if (digest !== null && !/^sha256:[a-f0-9]{64}$/.test(digest)) fail(422, "INVALID_DIGEST", "Patch digest is invalid");
+    const { rows } = await pool.query(`SELECT p.finding_id AS "findingId",p.diff_digest AS "diffDigest",p.verification_state AS "verificationState",
+      p.diff,p.verification,f.oracle_id AS "oracleId",f.target_sha AS "targetSha",
+      EXISTS(SELECT 1 FROM immunenet.approvals a WHERE a.org_id=p.org_id AND a.digest=p.diff_digest
+        AND a.action='repair_pr' AND (a.used_at IS NOT NULL OR a.expires_at > statement_timestamp())) AS "approved"
+      FROM immunenet.patches p JOIN immunenet.findings f ON f.org_id=p.org_id AND f.id=p.finding_id
+      WHERE p.org_id=$1 AND p.finding_id=$2 AND ($3::text IS NULL OR p.diff_digest=$3) LIMIT 2`, [actor.orgId, patch[1], digest]);
+    if (!rows.length) fail(404, "NOT_FOUND", "Patch was not found");
+    if (rows.length > 1) fail(409, "PATCH_DIGEST_REQUIRED", "Specify the digest of the patch you want to review");
+    return rows[0];
   }
   fail(404, "NOT_FOUND", "Unknown endpoint");
 }
