@@ -3,12 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "bin": { "immunenet": "./src/cli.ts" },
+  "bin": {
+    "immunenet": "./src/cli.ts"
+  },
   "dependencies": {
     "@immunenet/engine": "0.1.0",
     "@immunenet/indexer": "0.1.0",
     "@immunenet/inference": "0.1.0",
     "@immunenet/ingest": "0.1.0",
-    "@immunenet/protocol": "0.1.0"
+    "@immunenet/protocol": "0.1.0",
+    "@immunenet/runner": "0.1.0"
   }
 }
