@@ -22,10 +22,11 @@ The public issue reports the behavior on SWR 2.5.1 (and 2.3.8). This replay pins
 With a local SWR Git clone containing both pinned revisions:
 
 ```sh
+git -C /path/to/swr fetch --no-tags origin 475d81a5c339e1d32870fb3106569cb6c315a4ba
 node fixtures/cases/swr-4355-stale-page/qualify.mjs /path/to/swr
 ```
 
-The qualifier extracts each exact commit into a fresh temporary directory, installs only the upstream lockfile's dependencies with lifecycle scripts disabled, copies in the same reviewed fixture test, and runs the control and regression separately. It accepts the regression's failing assertion on the buggy revision and requires it to pass on the fix. No upstream package scripts run.
+Fetch the proposed fix explicitly because a default clone may lack the PR commit. The qualifier extracts each pinned commit into a fresh temporary directory, installs the upstream lockfile's dependencies with lifecycle scripts disabled, copies in the reviewed fixture test, and runs the control and regression separately. It checks the regression failure on the buggy revision and requires it to pass on the fix.
 
 Expected results:
 
