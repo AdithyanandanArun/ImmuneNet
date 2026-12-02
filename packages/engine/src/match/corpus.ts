@@ -140,6 +140,15 @@ export async function matchRepositoryToVaccines(
   };
 }
 
+export async function planProtection(task: string, manifests: readonly VaccineManifest[]) {
+  const { shortlist } = await matchRepositoryToVaccines({ capability: { text: task }, manifests });
+  return {
+    suggestions: shortlist.map(({ manifest, digest, rank }) => ({
+      id: manifest?.id, title: manifest?.title, digest, rank, review: "APPLICABILITY_REQUIRED" as const,
+    })),
+  };
+}
+
 export interface MatchVaccineToRepositoryInput {
   manifest: VaccineManifest;
   snapshot: Pick<RepositorySnapshot, "chunks">;

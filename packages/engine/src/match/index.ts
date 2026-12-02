@@ -5,6 +5,7 @@ export {
   capabilityQuery,
   matchRepositoryToVaccines,
   matchVaccineToRepository,
+  planProtection,
   vaccineDocument,
   vaccineKey,
   vaccineQuery,

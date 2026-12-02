@@ -1,0 +1,14 @@
+{
+  "name": "@immunenet/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node src/server.ts" },
+  "dependencies": {
+    "@immunenet/engine": "0.1.0",
+    "@immunenet/protocol": "0.1.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": { "@modelcontextprotocol/client": "2.4.0" }
+}

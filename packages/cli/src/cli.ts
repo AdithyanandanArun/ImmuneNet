@@ -3,7 +3,8 @@ import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { assessApplicability, checkRepository, matchVaccineToRepository, qualifyManifest, RegistrySyncError } from "@immunenet/engine";
+import { assessApplicability, checkRepository, matchVaccineToRepository, planProtection,
+  qualifyManifest, RegistrySyncError } from "@immunenet/engine";
 import { indexRepository } from "@immunenet/indexer";
 import { createInferenceClient, inspectEnvironment, loadInferenceConfig, ProviderError } from "@immunenet/inference";
 import { extractSourceClaims, importSource, SourceUnavailableError } from "@immunenet/ingest";
@@ -24,6 +25,7 @@ const help = `Usage: immunenet <command> [options]
        [--repo <path>]
   check --lock <immunenet.lock.json>         Run approved checks at the exact repository revision
         [--repo <path>] [--revision <ref>] [--changed --base <ref>] [--json]
+  protect --task <text> --vaccine <path>    Suggest relevant checks from local manifests
   --help                                      Show command help
   --version                                   Show the CLI version`;
 
@@ -168,6 +170,21 @@ async function main(args: string[]): Promise<void> {
         console.log(JSON.stringify({ exitCode: 3, reason: "INVALID_CHECK_INPUT", results: [] }));
         process.exitCode = 3;
       }
+      return;
+    }
+    case "protect": {
+      const { values } = parseArgs({
+        args: rest, options: {
+          task: { type: "string" },
+          vaccine: { type: "string", multiple: true },
+        },
+      });
+      if (!values.task?.trim() || values.task.length > 2048 || !values.vaccine?.length || values.vaccine.length > 25) {
+        throw new Error("Usage: immunenet protect --task <text> --vaccine <path>");
+      }
+      const manifests = await Promise.all(values.vaccine.map(async (path) =>
+        parseManifest(JSON.parse(await readFile(path, "utf8")))));
+      console.log(JSON.stringify(await planProtection(values.task, manifests)));
       return;
     }
     case "scan": {
