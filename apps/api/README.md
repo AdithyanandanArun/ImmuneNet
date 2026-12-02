@@ -34,8 +34,8 @@ Write routes require `Authorization: Bearer <token>` and `Idempotency-Key`. Toke
 | `GET /api/v1/jobs/:id` | `read` | Returns one organization job |
 | `GET /api/v1/jobs/:id/events` | `read` | Returns redacted state and audit events |
 | `POST /api/v1/jobs/:id/cancel` | `jobs:write` | Cancels an active job through `cancel_job` |
-| `GET /api/v1/repositories`, `/api/v1/repositories/:id` | `read` | Lists repositories or returns latest snapshot and subscriptions |
-| `GET /api/v1/runs/:id`, `/api/v1/patches/:id` | `read` | Returns organization scoped run or patch detail |
+| `GET /api/v1/repositories`, `/api/v1/repositories/:id` | `read` | Lists repositories or returns the latest snapshot, subscriptions and findings |
+| `GET /api/v1/runs/:id`, `/api/v1/patches/:findingId` | `read` | Returns run or repair detail. When a finding has multiple patches, pass `?digest=sha256:…`. |
 
 An idempotency key is bound to the authenticated actor, organization, endpoint, `If-Match` value, and canonical request body. Replaying the same request returns the original response. Reusing the key with different request details returns `409 IDEMPOTENCY_CONFLICT`. Keys recorded by the earlier body-only implementation also return 409 after an upgrade. Check the original operation's state before using a fresh key. Error responses contain a code and a message.
 

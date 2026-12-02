@@ -6,6 +6,8 @@ The service must validate and canonicalize each manifest before inserting it. Po
 
 Jobs are leased by organization. The worker must present the current lease token to settle a job. Reclaiming an expired lease or cancelling a job invalidates that token. A waiting job resumes only with an approval for its request digest.
 
+Migration 005 adds snapshot timestamps and optional private repair artifacts. Existing snapshots share their migration timestamp because their creation times were never stored. New snapshots sort by their creation time and ID. Repair diff text must match its stored SHA-256 digest. The scoped API can show it with the verification summary when both were imported from reviewed evidence.
+
 ## Local smoke
 
 Start an ephemeral database with no network access and run both SQL files through its local socket.

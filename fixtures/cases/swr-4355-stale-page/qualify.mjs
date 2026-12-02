@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,16 +12,17 @@ const manifest = JSON.parse(await readFile(join(caseDir, 'vaccine.json'), 'utf8'
 const testSource = await readFile(join(caseDir, 'replay.test.tsx'), 'utf8')
 const { buggy_sha: buggy, fixed_sha: fixed } = manifest.provenance
 
-function run(command, args, cwd, expected, label) {
+function run(command, args, cwd, expected, label, timeout = 180_000) {
   const result = spawnSync(command, args, {
     cwd,
     encoding: 'utf8',
-    timeout: 180_000,
+    timeout,
     maxBuffer: 4 * 1024 * 1024,
     env: { ...process.env, NODE_ENV: 'test' }
   })
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
   process.stdout.write(output)
+  if (result.error) throw new Error(`${label}: ${result.error.message}`, { cause: result.error })
   assert.equal(result.status, expected, `${label}: unexpected exit status ${result.status}`)
   return output
 }
@@ -38,7 +39,7 @@ for (const [revision, isFixed] of [[buggy, false], [fixed, true]]) {
     assert.equal(unpack.status, 0, `could not extract ${revision}`)
     await writeFile(join(dir, 'test', 'stale-completion.replay.test.tsx'), testSource)
 
-    run('npm', ['exec', '--yes', '--package=pnpm@10.33.0', '--', 'pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'], dir, 0, 'locked dependency install')
+    run('npm', ['exec', '--yes', '--package=pnpm@10.33.0', '--', 'pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'], dir, 0, 'locked dependency install', 600_000)
     const jest = ['exec', 'jest', 'test/stale-completion.replay.test.tsx', '--runInBand', '--reporters=default']
     run('npm', ['exec', '--yes', '--package=pnpm@10.33.0', '--', 'pnpm', ...jest, '--testNamePattern=control'], dir, 0, `control at ${revision}`)
     const regression = run('npm', ['exec', '--yes', '--package=pnpm@10.33.0', '--', 'pnpm', ...jest, '--testNamePattern=superseded'], dir, isFixed ? 0 : 1, `regression at ${revision}`)

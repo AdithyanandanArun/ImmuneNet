@@ -6,10 +6,10 @@ Set `IMMUNENET_API_URL` to use a different registry API. `IMMUNENET_MARKETPLACE_
 
 | Page | What it shows |
 | --- | --- |
-| `/repositories` | Registered repositories, snapshots, and vaccine subscriptions |
+| `/repositories` | Registered repositories, snapshots, vaccine subscriptions, and findings |
 | `/jobs` | Job status, recorded events, and redacted results |
 | `/runs/<run-id>` | Result and evidence digests for a recorded run |
-| `/patches` | Search by finding ID to review a repair's digest, verification, and approval state. Diff text appears when the API provides it. |
+| `/patches` | Search by finding ID and optional patch digest to review a repair's two-pane diff, recorded verification, and approval state |
 | `/publish` | Look up a public version and get commands for drafting, review, approval, and publication |
 
 For the organization pages, set `IMMUNENET_MARKETPLACE_API_TOKEN` to a token with the `read` scope. The instance serves that organization's data to any visitor who can reach it, so use this configuration on a trusted local listener. Leave the token unset on a public instance. Registry writes use separately scoped credentials through the [API](../api/README.md).
