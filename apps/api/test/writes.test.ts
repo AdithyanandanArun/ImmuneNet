@@ -116,6 +116,21 @@ test("write, control, job and signature routes use real disposable Postgres", { 
     assert.equal(existingDraft.body.state, "draft");
     const conflict = await request("/api/v1/versions", tokens.writer, { manifest, extra: true }, "submit-1");
     assert.equal(conflict.status, 409);
+    const routeConflict = await request(`/api/v1/versions/${digest}/transitions`, tokens.writer, submitBody, "submit-1");
+    assert.equal(routeConflict.body.code, "IDEMPOTENCY_CONFLICT");
+    const nextVersion = await request("/api/v1/versions", tokens.writer, {
+      manifest: { ...manifest, version: "0.1.1", parent_digest: digest },
+    }, "submit-next-version");
+    assert.equal(nextVersion.status, 201);
+    assert.notEqual(nextVersion.body.digest, digest);
+    const versionConflict = await request("/api/v1/versions", tokens.writer, {
+      manifest: { ...manifest, title: "Conflicting version" },
+    }, "submit-conflicting-version");
+    assert.equal(versionConflict.body.code, "VERSION_CONFLICT");
+    assert.deepEqual(
+      (await request("/api/v1/versions", tokens.writer, { manifest: { ...manifest, title: "Conflicting version" } }, "submit-conflicting-version")).body,
+      versionConflict.body,
+    );
     assert.equal((await request("/api/v1/versions", tokens.writer, submitBody, null)).status, 400);
 
     const etag = `"${digest}"`;

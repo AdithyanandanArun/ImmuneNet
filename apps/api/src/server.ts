@@ -66,9 +66,8 @@ function idempotencyKey(request: IncomingMessage) {
   if (typeof key !== "string" || key.length < 1 || key.length > 128) fail(400, "IDEMPOTENCY_KEY_REQUIRED", "Every POST requires an Idempotency-Key of 1 to 128 characters");
   return key;
 }
-async function postWithIdempotency(actor: Actor, key: string, body: Record<string, unknown>, run: (client: pg.PoolClient) => Promise<Reply>): Promise<Reply> {
+async function postWithIdempotency(actor: Actor, key: string, requestDigest: string, run: (client: pg.PoolClient) => Promise<Reply>): Promise<Reply> {
   const client = await pool.connect();
-  const requestDigest = digestJson(body);
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`${actor.userId}:${key}`]);
@@ -78,17 +77,19 @@ async function postWithIdempotency(actor: Actor, key: string, body: Record<strin
       if (stored.request_digest !== requestDigest) return { status: 409, body: { code: "IDEMPOTENCY_CONFLICT", message: "This key was already used with a different request" } };
       return { status: stored.response_status, body: stored.response_body };
     }
-    const result = await run(client);
+    await client.query("SAVEPOINT api_operation");
+    let result: Reply;
+    try {
+      result = await run(client);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      await client.query("ROLLBACK TO SAVEPOINT api_operation");
+      result = { status: error.status, body: { code: error.code, message: error.message } };
+    }
     await client.query("INSERT INTO immunenet.api_idempotency(actor_id,idempotency_key,request_digest,response_status,response_body) VALUES($1,$2,$3,$4,$5::jsonb)", [actor.userId, key, requestDigest, result.status, JSON.stringify(result.body)]);
     await client.query("COMMIT");
     return result;
   } catch (error) {
-    if (error instanceof HttpError) {
-      const result = { status: error.status, body: { code: error.code, message: error.message } };
-      await client.query("INSERT INTO immunenet.api_idempotency(actor_id,idempotency_key,request_digest,response_status,response_body) VALUES($1,$2,$3,$4,$5::jsonb)", [actor.userId, key, requestDigest, result.status, JSON.stringify(result.body)]);
-      await client.query("COMMIT");
-      return result;
-    }
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally { client.release(); }
@@ -106,16 +107,16 @@ async function writeRoute(pathname: string, body: Record<string, unknown>, actor
       JOIN immunenet.publications p USING(digest) JOIN immunenet.vaccines z ON z.id=v.vaccine_id
       WHERE v.digest=$1 AND z.org_id=$2`, [digest, actor.orgId]);
     if (existing.rowCount) return ok({ digest, state: existing.rows[0].state }, 200);
-    try {
-      await client.query("INSERT INTO immunenet.vaccines(id,org_id,owner_id) VALUES($1,$2,$3)", [manifest.id, actor.orgId, actor.userId]);
-    } catch (error) {
-      if ((error as { code?: string }).code === "23505") {
-        const { rows: [vaccine] } = await client.query("SELECT org_id FROM immunenet.vaccines WHERE id=$1", [manifest.id]);
-        if (!vaccine || vaccine.org_id !== actor.orgId) return ok({ code: "VERSION_CONFLICT", message: "The vaccine identifier is unavailable" }, 409);
-      } else throw error;
+    await client.query("INSERT INTO immunenet.vaccines(id,org_id,owner_id) VALUES($1,$2,$3) ON CONFLICT (id) DO NOTHING", [manifest.id, actor.orgId, actor.userId]);
+    const { rows: [vaccine] } = await client.query("SELECT org_id FROM immunenet.vaccines WHERE id=$1", [manifest.id]);
+    if (vaccine?.org_id !== actor.orgId) fail(409, "VERSION_CONFLICT", "The vaccine identifier is unavailable");
+    const inserted = await client.query(`INSERT INTO immunenet.vaccine_versions(digest,vaccine_id,semver,manifest,canonical_manifest,parent_digest)
+      VALUES($1,$2,$3,$4::jsonb,$5,$6) ON CONFLICT (vaccine_id,semver) DO NOTHING`, [digest, manifest.id, manifest.version, canonical, canonical, manifest.parent_digest ?? null]);
+    if (!inserted.rowCount) {
+      const { rows: [version] } = await client.query("SELECT state FROM immunenet.publications WHERE digest=$1", [digest]);
+      if (version) return ok({ digest, state: version.state });
+      fail(409, "VERSION_CONFLICT", "This vaccine version already has a different manifest");
     }
-    await client.query(`INSERT INTO immunenet.vaccine_versions(digest,vaccine_id,semver,manifest,canonical_manifest,parent_digest)
-      VALUES($1,$2,$3,$4::jsonb,$5,$6)`, [digest, manifest.id, manifest.version, canonical, canonical, manifest.parent_digest ?? null]);
     await client.query("INSERT INTO immunenet.publications(digest,state) VALUES($1,'draft')", [digest]);
     return ok({ digest, state: "draft" }, 201);
   }
@@ -279,7 +280,8 @@ const server = createServer(async (request, response) => {
     const key = idempotencyKey(request);
     const body = await jsonBody(request);
     const ifMatch = request.headers["if-match"];
-    const result = await postWithIdempotency(actor, key, body, (client) => writeRoute(pathname, body, actor, client, ifMatch, key));
+    const requestDigest = digestJson({ orgId: actor.orgId, pathname, ifMatch: ifMatch ?? null, body });
+    const result = await postWithIdempotency(actor, key, requestDigest, (client) => writeRoute(pathname, body, actor, client, ifMatch, key));
     return reply(response, result.status, result.body);
   } catch (cause) {
     if (cause instanceof HttpError) return reply(response, cause.status, { code: cause.code, message: cause.message });

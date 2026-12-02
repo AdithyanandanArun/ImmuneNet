@@ -37,7 +37,7 @@ Write routes require `Authorization: Bearer <token>` and `Idempotency-Key`. Toke
 | `GET /api/v1/repositories`, `/api/v1/repositories/:id` | `read` | Lists repositories or returns latest snapshot and subscriptions |
 | `GET /api/v1/runs/:id`, `/api/v1/patches/:id` | `read` | Returns organization scoped run or patch detail |
 
-An idempotency key is bound to the authenticated actor and canonical request body. Replaying the same body returns the original response; reusing the key with a different body returns `409 IDEMPOTENCY_CONFLICT`. Errors use `{ "code": "…", "message": "…" }` and never include database diagnostics or credentials.
+An idempotency key is bound to the authenticated actor, organization, endpoint, `If-Match` value, and canonical request body. Replaying the same request returns the original response. Reusing the key with different request details returns `409 IDEMPOTENCY_CONFLICT`. Keys recorded by the earlier body-only implementation also return 409 after an upgrade. Check the original operation's state before using a fresh key. Error responses contain a code and a message.
 
 ```sh
 curl -X POST http://127.0.0.1:4100/api/v1/versions \
