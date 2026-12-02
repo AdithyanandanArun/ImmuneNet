@@ -1,6 +1,6 @@
 # ImmuneNet operations (local Compose stack)
 
-This runbook covers the Compose stack in `infra/compose/`: PostgreSQL with pgvector, a one-shot migrator, the registry API, and the marketplace. It runs locally on `127.0.0.1` only. The stack has no worker yet, and no metrics endpoint.
+This runbook covers the Compose stack in `infra/compose/`: PostgreSQL with pgvector, a one-shot migrator, the registry API, and the marketplace. It runs locally on `127.0.0.1` only. The default stack is read-only; an opt-in override adds scoped write roles and a leased worker (see "Writable stack" below).
 
 Every command below was run against the stack in this worktree on Docker Engine 29.10.1 (rootless, confirmed by `docker info`) with Compose v5.8.1. The commands run from the repository root.
 
@@ -87,6 +87,82 @@ reader view ok, changes rows: 0          # SELECT on immunenet.registry_public_c
 base table denied: permission denied for table vaccines
 ```
 
+
+## Writable stack (opt-in)
+
+The default `compose.yaml` stays read-only and keeps the same reader role. Adding `compose.writable.yaml` turns on the API write routes and starts a leased worker. `migrate.sh` creates the two extra logins only when their passwords are supplied, so the default stack never creates them.
+
+| Role | Use | Explicit grants |
+| --- | --- | --- |
+| `immunenet_registry_reader` | Default read-only API | `USAGE` on schema `immunenet`; `SELECT` on the three public registry views only (unchanged) |
+| `immunenet_api_writer` | Writable API | Public-view reads plus scoped API reads; `INSERT` on `vaccines`, `vaccine_versions`, `publications`, `approvals`, `api_idempotency`, `audit`, `registry_changes`, `jobs`; `UPDATE` on `publications`, `approvals`, `registry_cursor`, `jobs`; column-only `UPDATE` on `vaccines(owner_id)` and `vaccine_versions(digest)` for the `SELECT ... FOR UPDATE` row locks; `EXECUTE` on `transition_registry`, `consume_approval`, `cancel_job`; `USAGE` on `audit_id_seq` |
+| `immunenet_worker` | Job queue | `SELECT, UPDATE` on `jobs`; `EXECUTE` on `claim_job` and `settle_job` only |
+
+The API and worker connect as their roles; neither uses the owner URL. The owner password is still used by `migrate` and backup/restore only.
+
+### Configure and start
+
+```sh
+# Merge the extra keys into the existing env file, then fill them in.
+cp infra/compose/writable.env.example infra/compose/.env   # or append its keys to an existing .env
+mkdir -p infra/compose/secrets
+openssl genpkey -algorithm ed25519 -out infra/compose/secrets/registry-signing-key.pem
+chmod 0444 infra/compose/secrets/registry-signing-key.pem  # see the key-permission note below
+
+docker compose -p immunenet-writable \
+  -f infra/compose/compose.yaml \
+  -f infra/compose/compose.writable.yaml \
+  --env-file infra/compose/.env up -d --build --wait --wait-timeout 300
+```
+
+The override replaces the base port list, so only `127.0.0.1:14110` (API) and `127.0.0.1:14220` (marketplace) are published. Set `IMMUNENET_WRITABLE_API_HOST_PORT` / `IMMUNENET_WRITABLE_MARKETPLACE_HOST_PORT` to move them.
+
+The signing key is a read-only bind mount at `/run/secrets/registry_signing_key`; Compose `secrets:` was not used because it mounts the file root-owned mode `0400`, which the non-root `node` user cannot read. Under rootless Docker the host uid is mapped to container root, so a `0400` host file also appears root-owned. For this local runbook `chmod 0444` is required; keep the key outside git (`infra/compose/secrets/` is ignored) and use a real secret store plus a properly mapped uid in non-local deployments.
+
+Check jobs only see two approved read-only binds: `IMMUNENET_WORKER_REPO_ROOT_HOST` at `/srv/repos` and `IMMUNENET_WORKER_LOCK_ROOT_HOST` at `/srv/locks`. The defaults are the empty `infra/compose/worker-mounts/{repos,locks}` directories, so every check is denied until an operator mounts approved paths. The worker has no Docker socket, no privileged mode, `cap_drop: ALL`, `no-new-privileges`, and a read-only root filesystem. The app image includes `git`; because rootless Docker maps mount ownership to a different uid, the worker sets `GIT_CONFIG_*` `safe.directory=*` for the approved mounts only.
+
+### Observed verification
+
+Default stack (project `immunenet-ro-verify`, ports `14100`/`14200`):
+
+```
+api /healthz 200
+marketplace / 200
+POST /api/v1/jobs -> 503 {"code":"WRITES_DISABLED",...}
+pg_roles: immunenet_owner, immunenet_registry_reader
+reader SELECT on immunenet.vaccines -> false
+```
+
+Writable stack (project `immunenet-writable`, ports `14110`/`14220`):
+
+```
+postgres, migrate (exit 0), api, marketplace, worker -> healthy
+migrate: api writer role ready / worker role ready
+API env: user=immunenet_api_writer writes=1   worker env: user=immunenet_worker
+worker: Privileged=false ReadonlyRootfs=true CapDrop=[ALL] mounts=[/srv/locks,/srv/repos] no docker.sock
+no token POST /api/v1/versions -> 401
+read-only scope POST /api/v1/versions -> 403
+writer POST /api/v1/versions -> 201
+writer transition to pending_review -> 200
+writer GET another tenant's job -> 404
+check repoPath=/etc -> failed {"code":"PATH_NOT_ALLOWED"} attempt=1
+check repoPath=/srv/repos with an empty-vaccine lock -> succeeded {"exitCode":0,"results":[]}
+```
+
+Least-privilege denials (observed with `SET ROLE`):
+
+```
+writer: SELECT chunks -> permission denied; UPDATE vaccine_versions(SemVer) -> permission denied;
+        UPDATE vaccines(org_id) -> permission denied
+worker: SELECT vaccines -> permission denied; INSERT jobs -> permission denied;
+        EXECUTE transition_registry -> false
+reader: SELECT vaccines/api_tokens -> false
+```
+
+### Local runner limitation
+
+The worker container intentionally has no Docker CLI or socket. A lock that selects an image-backed vaccine therefore fails at `docker image inspect` or `runIsolated` (`SETUP_FAILED` / `INVALID_CHECK_INPUT`, exit 3) instead of executing. Index-only and empty-lock checks, path-scope rejection, queue claim/settle, and job settlement work in the container. Run image-backed checks on a host with Docker access using the same worker command; do not give this container the Docker socket.
+
 ## Backup and restore
 
 Backups use `pg_dump --format=custom --no-owner` through `docker compose exec`. The password comes from the container's environment, so it never appears on the host command line.
@@ -128,6 +204,7 @@ The reader still reads `registry_public_changes` after the restore, and the API 
 | `api` | 0.5 | 256 MiB | read-only, `/tmp` on tmpfs | runs as `node` |
 | `marketplace` | 0.5 | 256 MiB | read-only, `/tmp` on tmpfs | runs as `node` |
 | `migrate` | 0.5 | 256 MiB | read-only, `/tmp` on tmpfs | runs as `postgres`, exits after migrating |
+| `worker` (opt-in) | 0.5 | 256 MiB | read-only, `/tmp` on tmpfs | runs as `node`; no Docker socket, no privileged mode |
 
 Every service has `cap_drop: ALL`, `no-new-privileges`, and `init: true`. Inspection of the running containers confirmed `ReadonlyRootfs=true`, `CapDrop=[ALL]`, the `no-new-privileges` option, and the memory and CPU values above. A write to `/app` inside the API container fails with `Read-only file system`. `postgres` has no host port binding.
 
@@ -160,7 +237,8 @@ docker compose -f infra/compose/compose.yaml --env-file infra/compose/.env down 
 
 ## Known gaps
 
-- There is no `worker` service. The Compose file keeps a commented `worker` profile placeholder. It has no command because `apps/worker` does not define one yet.
+- The worker is opt-in (`compose.writable.yaml`). It cannot run image-backed checks because the container has no Docker access; only path-scope, queue claim/settle, and index-only/no-op checks were exercised there. Image-backed execution still needs a host runner.
+- The writable signing key is a local file bind mount. Production should use a secret manager or a Docker secret with an ownership mapping the API user can read.
 - There are no metrics or log shipping.
 - The GitHub workflow in `.github/workflows/immunenet-check.example.yml` has not run on GitHub. Its YAML parses, and `immunenet check` rejects the placeholder lock in `infra/examples/immunenet.lock.example.json` with exit `3`, as it should.
 - TLS and authentication are not configured. The API and marketplace are reachable only through loopback on the host.
