@@ -80,6 +80,12 @@ async function postWithIdempotency(actor: Actor, key: string, body: Record<strin
     await client.query("COMMIT");
     return result;
   } catch (error) {
+    if (error instanceof HttpError) {
+      const result = { status: error.status, body: { code: error.code, message: error.message } };
+      await client.query("INSERT INTO immunenet.api_idempotency(actor_id,idempotency_key,request_digest,response_status,response_body) VALUES($1,$2,$3,$4,$5::jsonb)", [actor.userId, key, requestDigest, result.status, JSON.stringify(result.body)]);
+      await client.query("COMMIT");
+      return result;
+    }
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally { client.release(); }
