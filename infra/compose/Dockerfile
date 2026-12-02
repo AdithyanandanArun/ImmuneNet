@@ -12,11 +12,12 @@ COPY package.json package-lock.json ./
 COPY apps/ ./apps/
 COPY packages/ ./packages/
 RUN npm ci --omit=dev --ignore-scripts
-COPY --chmod=0444 infra/compose/tcp-forward.mjs ./infra/compose/tcp-forward.mjs
+COPY infra/compose/tcp-forward.mjs ./infra/compose/tcp-forward.mjs
 USER node
 
 FROM ${PGVECTOR_IMAGE} AS migrate
-COPY --chmod=0444 infra/db/[0-9][0-9][0-9]_*.sql /migrations/
+RUN mkdir /migrations
+COPY infra/db/[0-9][0-9][0-9]_*.sql /migrations/
 COPY --chmod=0555 infra/compose/migrate.sh /usr/local/bin/immunenet-migrate
 USER postgres
 ENTRYPOINT ["/usr/local/bin/immunenet-migrate"]
