@@ -26,4 +26,4 @@ To exercise the API against a **disposable empty registry** with both migrations
 node apps/api/test/registry-smoke.ts .immunenet/runs/queue-qualification.json
 ```
 
-The smoke publishes the verified fixture, checks that private evidence stays out of the response, and verifies the publication and revocation signatures with a temporary test key. Append `--keep-published` to leave the fixture published for local marketplace testing.
+The smoke publishes the verified fixture, checks public evidence filtering, and runs signed CLI sync in two disposable Git repositories. It verifies that a revocation removes both cached manifests and flags both pinned digests. Append `--keep-published` to leave the fixture published for local marketplace testing.

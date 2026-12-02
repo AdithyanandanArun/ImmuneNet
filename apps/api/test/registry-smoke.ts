@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import { generateKeyPairSync, sign, verify } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { canonicalJson, digestJson, parseManifest } from "@immunenet/protocol";
 
@@ -22,9 +26,36 @@ assert.deepEqual(await (await fetch(base + "/api/v1/vaccines")).json(), { items:
 
 const db = new pg.Client({ connectionString: process.env.IMMUNENET_DATABASE_URL });
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-const keyId = digestJson(publicKey.export({ type: "spki", format: "pem" }));
+const publicPem = publicKey.export({ type: "spki", format: "pem" });
+const keyId = digestJson(publicPem);
+const temp = await mkdtemp(join(tmpdir(), "immunenet-registry-smoke-"));
+const keyPath = join(temp, "registry-public.pem");
+const repos = [join(temp, "first-repository"), join(temp, "second-repository")];
+const cli = fileURLToPath(new URL("../../../packages/cli/src/cli.ts", import.meta.url));
 await db.connect();
 try {
+  await writeFile(keyPath, publicPem);
+  for (const repo of repos) {
+    execFileSync("git", ["init", "-q", repo]);
+    await writeFile(join(repo, "immunenet.lock.json"), JSON.stringify({ schema_version: 1, vaccines: [{ digest }] }));
+  }
+
+  async function syncRepos(sequence: string, revoked: boolean) {
+    for (const repo of repos) {
+      const result = spawnSync(process.execPath, [cli, "sync", "--registry", base, "--key", keyPath, "--repo", repo], {
+        encoding: "utf8", timeout: 10_000,
+      });
+      assert.equal(result.status, revoked ? 2 : 0, result.stderr);
+      const summary = JSON.parse(result.stdout);
+      assert.equal(summary.cursor, sequence);
+      assert.deepEqual(summary.cached, revoked ? [] : [digest]);
+      assert.deepEqual(summary.revoked, revoked ? [digest] : []);
+      const cache = JSON.parse(await readFile(join(repo, ".immunenet/cache/registry.json"), "utf8"));
+      if (revoked) assert.equal(cache.manifests[digest], undefined);
+      else assert.equal(digestJson(cache.manifests[digest]), digest);
+    }
+  }
+
   await db.query("BEGIN");
   await db.query("SET LOCAL search_path = immunenet, public");
   const [{ id: org }] = (await db.query("INSERT INTO organizations (slug) VALUES ('local-replay') RETURNING id")).rows;
@@ -85,6 +116,7 @@ try {
   const etag = detail.headers.get("etag");
   assert.ok(etag);
   assert.equal((await fetch(detailUrl, { headers: { "if-none-match": etag } })).status, 304);
+  await syncRepos("1", false);
 
   if (option !== "--keep-published") {
     await db.query("BEGIN");
@@ -94,8 +126,10 @@ try {
     assert.equal(revoked.status, 410);
     assert.equal((await revoked.json()).state, "revoked");
     assert.deepEqual((await (await fetch(base + "/api/v1/vaccines")).json()).items, []);
+    await syncRepos("2", true);
   }
-  console.log("Registry HTTP health, public views, filters, digest ETag, and signed feed passed");
+  console.log("Registry HTTP and signed sync passed in two local Git repositories");
 } finally {
   await db.end();
+  await rm(temp, { recursive: true, force: true });
 }

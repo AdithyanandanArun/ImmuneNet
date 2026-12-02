@@ -9,3 +9,4 @@ coverage/
 .unlazy/
 .immunenet/generated/
 .immunenet/runs/
+.immunenet/cache/

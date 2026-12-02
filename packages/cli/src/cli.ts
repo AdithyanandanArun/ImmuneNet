@@ -3,11 +3,12 @@ import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { assessApplicability, matchVaccineToRepository, qualifyManifest } from "@immunenet/engine";
+import { assessApplicability, matchVaccineToRepository, qualifyManifest, RegistrySyncError } from "@immunenet/engine";
 import { indexRepository } from "@immunenet/indexer";
 import { createInferenceClient, inspectEnvironment, loadInferenceConfig, ProviderError } from "@immunenet/inference";
 import { extractSourceClaims, importSource, SourceUnavailableError } from "@immunenet/ingest";
 import { digestJson, parseManifest } from "@immunenet/protocol";
+import { syncLocalRegistry } from "./registry.ts";
 
 const help = `Usage: immunenet <command> [options]
 
@@ -19,6 +20,8 @@ const help = `Usage: immunenet <command> [options]
   scan --vaccine <manifest.json>               Rank evidence in a pinned local Git snapshot
        [--repo <path>] [--revision <ref>] [--sie] [--json]
   qualify <manifest.json> --plan <plan.json>  Replay reviewed source and transfer stages as JSON
+  sync --registry <origin> --key <pem>       Verify registry changes and cache approved manifests
+       [--repo <path>]
   --help                                      Show command help
   --version                                   Show the CLI version`;
 
@@ -119,6 +122,21 @@ async function main(args: string[]): Promise<void> {
       if (qualification.failure) process.exitCode = 2;
       return;
     }
+    case "sync": {
+      const { values } = parseArgs({
+        args: rest,
+        options: {
+          registry: { type: "string" },
+          key: { type: "string" },
+          repo: { type: "string", default: "." },
+        },
+      });
+      if (!values.registry || !values.key) throw new Error("Usage: immunenet sync --registry <origin> --key <pem>");
+      const result = await syncLocalRegistry(values.repo, values.registry, values.key);
+      console.log(JSON.stringify(result));
+      if (result.revoked.length || result.unavailable.length) process.exitCode = 2;
+      return;
+    }
     case "scan": {
       const { values } = parseArgs({
         args: rest,
@@ -178,5 +196,6 @@ try {
   await main(process.argv.slice(2));
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Command failed");
-  process.exitCode = error instanceof SourceUnavailableError || error instanceof ProviderError ? 2 : 3;
+  process.exitCode = error instanceof SourceUnavailableError || error instanceof ProviderError ||
+    error instanceof RegistrySyncError ? 2 : 3;
 }

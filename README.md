@@ -31,9 +31,11 @@ npm ci --include=dev --ignore-scripts
 npm run verify
 ```
 
-The local CLI exposes `doctor`, `validate`, `index`, `import`, `scan`, and `qualify`. Run `npm exec --offline -- immunenet --help` for usage. Import reads public GitHub issue and pull request evidence. The optional `--extract` flag uses the configured SIE endpoint to suggest source-backed fields.
+The local CLI exposes `doctor`, `validate`, `index`, `import`, `scan`, `qualify`, and `sync`. Run `npm exec --offline -- immunenet --help` for usage. Import reads public GitHub issue and pull request evidence. The optional `--extract` flag uses the configured SIE endpoint to suggest source-backed fields.
 
 `scan --vaccine <manifest.json> --repo <path>` ranks evidence in a pinned Git revision using local lexical search. The optional `--sie` flag sends eligible excerpts to the configured SIE endpoint for dense retrieval and reranking. Scan results list source spans for applicability review.
+
+`sync --registry <origin> --key <public.pem> --repo <path>` checks registry changes against the pinned Ed25519 public key. It caches manifests whose digests are approved in the repository's `immunenet.lock.json`. A minimal lock is `{"schema_version":1,"vaccines":[{"digest":"sha256:…"}]}`. Sync reports revoked or unavailable pinned digests with exit code 2 and removes revoked manifests from its cache.
 
 The Docker runner handles reviewed local fixtures. The host verifier recomputes each assertion from the returned trace. Evidence still depends on the adapter observing the target accurately, so publishing or reusing results requires a reviewed adapter and pinned runner image.
 
