@@ -1,67 +1,278 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createPrivateKey, randomUUID, sign, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import type { ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import pg from "pg";
+import { canonicalJson, digestJson, parseManifest } from "@immunenet/protocol";
 import { RegistryInputError, registryQueries } from "./registry.ts";
 
 const database = process.env.IMMUNENET_DATABASE_URL;
 if (!database) throw new Error("Set IMMUNENET_DATABASE_URL to the registry database connection URL");
 const port = Number(process.env.IMMUNENET_API_PORT ?? 4100);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid API port");
-
+const signingPath = process.env.IMMUNENET_REGISTRY_SIGNING_KEY_FILE;
+if (!signingPath) throw new Error("Set IMMUNENET_REGISTRY_SIGNING_KEY_FILE to enable API write routes");
+const privateKey = createPrivateKey(readFileSync(signingPath));
+if (privateKey.asymmetricKeyType !== "ed25519") throw new Error("Registry signing key must be Ed25519");
+const publicPem = privateKey.export({ type: "spki", format: "pem" }).toString();
+const keyId = digestJson(publicPem);
 const pool = new pg.Pool({ connectionString: database, max: 8, connectionTimeoutMillis: 2500, statement_timeout: 2500 });
 pool.on("error", () => console.error("An idle registry database connection failed"));
 const registry = registryQueries(pool);
 
-function send(response: ServerResponse, status: number, value: unknown) {
-  response.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-cache",
-    "x-content-type-options": "nosniff",
-  }).end(JSON.stringify(value));
+type Actor = { userId: string; orgId: string; scopes: string[] };
+type Reply = { status: number; body: unknown };
+class HttpError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+
+function reply(response: ServerResponse, status: number, body: unknown) {
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" }).end(JSON.stringify(body));
+}
+function fail(status: number, code: string, message: string): never { throw new HttpError(status, code, message); }
+function object(input: unknown): Record<string, unknown> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) fail(422, "INVALID_INPUT", "Expected a JSON object");
+  return input as Record<string, unknown>;
+}
+async function jsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  let raw = "";
+  for await (const chunk of request) {
+    raw += chunk;
+    if (raw.length > 1024 * 1024) fail(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB");
+  }
+  try { return object(JSON.parse(raw)); }
+  catch (error) { if (error instanceof HttpError) throw error; fail(400, "INVALID_JSON", "Request body must be valid JSON"); }
+}
+function digestToken(token: string) { return createHash("sha256").update(token).digest(); }
+async function authenticate(request: IncomingMessage, scope: string): Promise<Actor> {
+  const header = request.headers.authorization;
+  if (typeof header !== "string" || !/^Bearer [^\s]{16,512}$/.test(header)) fail(401, "UNAUTHORIZED", "A valid bearer token is required");
+  const candidate = digestToken(header.slice(7));
+  const { rows: [row] } = await pool.query("SELECT user_id, org_id, scopes, token_hash FROM immunenet.api_tokens WHERE token_hash = $1", [candidate]);
+  if (!row || !timingSafeEqual(candidate, row.token_hash)) fail(401, "UNAUTHORIZED", "A valid bearer token is required");
+  if (!row.scopes.includes(scope)) fail(403, "FORBIDDEN", "The token does not grant this operation");
+  return { userId: row.user_id, orgId: row.org_id, scopes: row.scopes };
+}
+function uuid(value: unknown): value is string { return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }
+function idempotencyKey(request: IncomingMessage) {
+  const key = request.headers["idempotency-key"];
+  if (typeof key !== "string" || key.length < 1 || key.length > 128) fail(400, "IDEMPOTENCY_KEY_REQUIRED", "Every POST requires an Idempotency-Key of 1 to 128 characters");
+  return key;
+}
+async function postWithIdempotency(actor: Actor, key: string, body: Record<string, unknown>, run: (client: pg.PoolClient) => Promise<Reply>): Promise<Reply> {
+  const client = await pool.connect();
+  const requestDigest = digestJson(body);
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`${actor.userId}:${key}`]);
+    const { rows: [stored] } = await client.query("SELECT request_digest, response_status, response_body FROM immunenet.api_idempotency WHERE actor_id=$1 AND idempotency_key=$2", [actor.userId, key]);
+    if (stored) {
+      await client.query("COMMIT");
+      if (stored.request_digest !== requestDigest) return { status: 409, body: { code: "IDEMPOTENCY_CONFLICT", message: "This key was already used with a different request" } };
+      return { status: stored.response_status, body: stored.response_body };
+    }
+    const result = await run(client);
+    await client.query("INSERT INTO immunenet.api_idempotency(actor_id,idempotency_key,request_digest,response_status,response_body) VALUES($1,$2,$3,$4,$5::jsonb)", [actor.userId, key, requestDigest, result.status, JSON.stringify(result.body)]);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally { client.release(); }
+}
+const ok = (body: unknown, status = 200): Reply => ({ status, body });
+
+async function writeRoute(pathname: string, body: Record<string, unknown>, actor: Actor, client: pg.PoolClient, ifMatch?: string, key = ""): Promise<Reply> {
+  if (pathname === "/api/v1/versions") {
+    let manifest;
+    try { manifest = parseManifest(body.manifest); }
+    catch { return ok({ code: "INVALID_MANIFEST", message: "Manifest validation failed" }, 422); }
+    const digest = digestJson(manifest);
+    const canonical = canonicalJson(manifest);
+    const existing = await client.query("SELECT digest, state FROM immunenet.registry_public_versions WHERE digest=$1", [digest]);
+    if (existing.rowCount) return ok({ digest, state: existing.rows[0].state }, 200);
+    try {
+      await client.query("INSERT INTO immunenet.vaccines(id,org_id,owner_id) VALUES($1,$2,$3)", [manifest.id, actor.orgId, actor.userId]);
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") {
+        const { rows: [vaccine] } = await client.query("SELECT org_id FROM immunenet.vaccines WHERE id=$1", [manifest.id]);
+        if (!vaccine || vaccine.org_id !== actor.orgId) return ok({ code: "VERSION_CONFLICT", message: "The vaccine identifier is unavailable" }, 409);
+      } else throw error;
+    }
+    await client.query(`INSERT INTO immunenet.vaccine_versions(digest,vaccine_id,semver,manifest,canonical_manifest,parent_digest)
+      VALUES($1,$2,$3,$4::jsonb,$5,$6)`, [digest, manifest.id, manifest.version, canonical, canonical, manifest.parent_digest ?? null]);
+    await client.query("INSERT INTO immunenet.publications(digest,state) VALUES($1,'draft')", [digest]);
+    return ok({ digest, state: "draft" }, 201);
+  }
+  if (pathname === "/api/v1/approvals") {
+    const { actorId, action, target, expiresAt } = body;
+    if (!uuid(actorId) || typeof action !== "string" || !["publish", "revoke", "repair_pr", "resume_job"].includes(action) || typeof target !== "string" || !/^sha256:[a-f0-9]{64}$/.test(target) || typeof expiresAt !== "string") fail(422, "INVALID_INPUT", "Approval fields are invalid");
+    if (action === "publish" && actorId === actor.userId) fail(403, "SEPARATION_OF_DUTIES", "A publisher cannot approve their own publication");
+    const expiry = Date.parse(expiresAt);
+    if (!Number.isFinite(expiry) || expiry <= Date.now() || expiry > Date.now() + 7 * 86400_000) fail(422, "INVALID_EXPIRY", "Approval expiry must be within the next seven days");
+    const { rows: [approval] } = await client.query(`INSERT INTO immunenet.approvals(org_id,actor_id,approved_by,action,digest,expires_at)
+      SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS(SELECT 1 FROM immunenet.memberships WHERE org_id=$1 AND user_id=$2)
+      AND EXISTS(SELECT 1 FROM immunenet.memberships WHERE org_id=$1 AND user_id=$3 AND role IN ('admin','reviewer'))
+      RETURNING id,expires_at`, [actor.orgId, actorId, actor.userId, action === "publish" ? "published" : action === "revoke" ? "revoked" : action, target, new Date(expiry)]);
+    if (!approval) fail(422, "INVALID_ACTOR", "Approval actor is not a member of this organization");
+    return ok({ id: approval.id, expiresAt: approval.expires_at }, 201);
+  }
+  const transition = /^\/api\/v1\/versions\/([^/]+)\/transitions$/.exec(pathname);
+  if (transition?.[1]) {
+    const digest = decodeURIComponent(transition[1]);
+    if (!/^sha256:[a-f0-9]{64}$/.test(digest)) fail(422, "INVALID_DIGEST", "Version digest is invalid");
+    if (body.to !== "pending_review" && body.to !== "published" && body.to !== "superseded" && body.to !== "revoked") fail(422, "INVALID_STATE", "Registry state is invalid");
+    if (typeof body.reason !== "string" || body.reason.length < 1 || body.reason.length > 1000) fail(422, "INVALID_REASON", "Transition reason must contain 1 to 1000 characters");
+    const match = ifMatch;
+    if (match !== `"${digest}"` && match !== digest) fail(412, "PRECONDITION_FAILED", "If-Match must contain this version digest ETag");
+    const { rows: [current] } = await client.query(`SELECT p.state,v.vaccine_id FROM immunenet.publications p JOIN immunenet.vaccine_versions v USING(digest) JOIN immunenet.vaccines z ON z.id=v.vaccine_id WHERE p.digest=$1 AND z.org_id=$2 FOR UPDATE`, [digest, actor.orgId]);
+    if (!current) fail(404, "NOT_FOUND", "Version was not found in this organization");
+    if (body.to === "pending_review") {
+      if (current.state !== "draft") fail(409, "INVALID_TRANSITION", "Only drafts can enter review");
+      await client.query("UPDATE immunenet.publications SET state='pending_review' WHERE digest=$1", [digest]);
+      await client.query("INSERT INTO immunenet.audit(org_id,actor_id,action,digest) VALUES($1,$2,'pending_review',$3)", [actor.orgId, actor.userId, digest]);
+      return ok({ digest, state: "pending_review" });
+    }
+    if (typeof body.approvalId !== "string" || !uuid(body.approvalId)) fail(422, "INVALID_APPROVAL", "A valid approvalId is required");
+    const state = body.to as "published" | "superseded" | "revoked";
+    const changes = await client.query("SELECT coalesce(max(sequence),0)+1 AS sequence FROM immunenet.registry_changes");
+    const sequence = String(changes.rows[0].sequence);
+    const signature = sign(null, Buffer.from(canonicalJson({ sequence, digest, state })), privateKey).toString("base64url");
+    await client.query("SAVEPOINT registry_transition");
+    try {
+      await client.query("SELECT immunenet.transition_registry($1,$2,$3,$4,$5,$6)", [digest, state, actor.userId, body.approvalId, signature, keyId]);
+      await client.query("RELEASE SAVEPOINT registry_transition");
+    } catch (error) {
+      await client.query("ROLLBACK TO SAVEPOINT registry_transition");
+      const code = (error as { code?: string }).code;
+      if (code === "55000" && state === "published") {
+        await client.query("INSERT INTO immunenet.audit(org_id,actor_id,action,digest) VALUES($1,$2,'publication_denied_l2',$3)", [actor.orgId, actor.userId, digest]);
+        fail(422, "L2_REQUIRED", "Publication requires a qualifying Level 2 or higher record");
+      }
+      if (code === "42501") fail(403, "APPROVAL_REQUIRED", "Approval is missing, expired, used, or bound to another artifact");
+      if (code === "55000") fail(409, "INVALID_TRANSITION", "The requested registry transition is not allowed");
+      throw error;
+    }
+    return ok({ digest, state, sequence, signature, keyId });
+  }
+  if (pathname === "/api/v1/jobs") {
+    if (body.kind !== "check" || !body.payload || typeof body.payload !== "object" || Array.isArray(body.payload)) fail(422, "INVALID_JOB", "A check job with an object payload is required");
+    const payload = body.payload;
+    const hash = digestJson(payload);
+    const { rows: [job] } = await client.query(`INSERT INTO immunenet.jobs(org_id,actor_id,kind,request_hash,idempotency_key,input)
+      VALUES($1,$2,'check',$3,$4,$5::jsonb) RETURNING id,kind,state,created_at`, [actor.orgId, actor.userId, hash, key, JSON.stringify(payload)]);
+    return ok(job, 201);
+  }
+  const cancel = /^\/api\/v1\/jobs\/([^/]+)\/cancel$/.exec(pathname);
+  if (cancel?.[1] && uuid(cancel[1])) {
+    const { rows: [result] } = await client.query("SELECT immunenet.cancel_job($1,$2,$3) AS cancelled", [actor.orgId, cancel[1], actor.userId]);
+    if (!result.cancelled) fail(404, "NOT_FOUND", "Cancellable job was not found");
+    return ok({ id: cancel[1], state: "cancelled" });
+  }
+  fail(404, "NOT_FOUND", "Unknown endpoint");
+}
+async function scopedGet(pathname: string, params: URLSearchParams, actor: Actor) {
+  if (pathname === "/api/v1/jobs") {
+    const cursor = params.get("cursor");
+    if (cursor && !uuid(cursor)) fail(422, "INVALID_CURSOR", "Job cursor must be a UUID");
+    const { rows } = await pool.query(`SELECT id,kind,state,created_at AS "createdAt" FROM immunenet.jobs
+      WHERE org_id=$1 AND ($2::uuid IS NULL OR id>$2::uuid) ORDER BY id LIMIT 51`, [actor.orgId, cursor]);
+    const items = rows.slice(0,50);
+    return { items, nextCursor: rows.length > items.length ? items.at(-1)?.id : null };
+  }
+  const job = /^\/api\/v1\/jobs\/([^/]+)$/.exec(pathname);
+  if (job?.[1] && uuid(job[1])) {
+    const { rows: [row] } = await pool.query("SELECT id,kind,state,input,result,attempt,max_attempts AS \"maxAttempts\",created_at AS \"createdAt\" FROM immunenet.jobs WHERE org_id=$1 AND id=$2", [actor.orgId, job[1]]);
+    if (!row) fail(404, "NOT_FOUND", "Job was not found");
+    return row;
+  }
+  const events = /^\/api\/v1\/jobs\/([^/]+)\/events$/.exec(pathname);
+  if (events?.[1] && uuid(events[1])) {
+    const { rows: [jobRow] } = await pool.query("SELECT id,state,created_at FROM immunenet.jobs WHERE org_id=$1 AND id=$2", [actor.orgId, events[1]]);
+    if (!jobRow) fail(404, "NOT_FOUND", "Job was not found");
+    const { rows } = await pool.query(`SELECT action,created_at AS "createdAt" FROM immunenet.audit
+      WHERE org_id=$1 AND digest=(SELECT request_hash FROM immunenet.jobs WHERE id=$2)
+      ORDER BY id LIMIT 100`, [actor.orgId, events[1]]);
+    return { jobId: jobRow.id, events: [{ state: jobRow.state, createdAt: jobRow.created_at }, ...rows] };
+  }
+  if (pathname === "/api/v1/repositories") {
+    const { rows } = await pool.query("SELECT id,repo_ref AS \"repoRef\" FROM immunenet.repositories WHERE org_id=$1 ORDER BY repo_ref", [actor.orgId]);
+    return { items: rows };
+  }
+  const repository = /^\/api\/v1\/repositories\/([^/]+)$/.exec(pathname);
+  if (repository?.[1] && uuid(repository[1])) {
+    const { rows: [repo] } = await pool.query(`SELECT r.id,r.repo_ref AS "repoRef",
+      (SELECT jsonb_build_object('id',s.id,'commitSha',s.commit_sha,'lockDigest',s.lock_digest,'indexStatus',s.index_status)
+       FROM immunenet.snapshots s WHERE s.repo_id=r.id ORDER BY s.commit_sha DESC LIMIT 1) AS "latestSnapshot",
+      coalesce((SELECT jsonb_agg(jsonb_build_object('digest',sub.digest,'enforced',sub.enforced) ORDER BY sub.digest)
+       FROM immunenet.subscriptions sub WHERE sub.repo_id=r.id),'[]'::jsonb) AS subscriptions
+      FROM immunenet.repositories r WHERE r.org_id=$1 AND r.id=$2`, [actor.orgId, repository[1]]);
+    if (!repo) fail(404, "NOT_FOUND", "Repository was not found");
+    return repo;
+  }
+  const run = /^\/api\/v1\/runs\/([^/]+)$/.exec(pathname);
+  if (run?.[1] && uuid(run[1])) {
+    const { rows: [row] } = await pool.query("SELECT id,manifest_digest AS \"manifestDigest\",outcome,bundle_digest AS \"bundleDigest\" FROM immunenet.runs WHERE org_id=$1 AND id=$2", [actor.orgId, run[1]]);
+    if (!row) fail(404, "NOT_FOUND", "Run was not found");
+    return row;
+  }
+  const patch = /^\/api\/v1\/patches\/([^/]+)$/.exec(pathname);
+  if (patch?.[1] && uuid(patch[1])) {
+    const { rows: [row] } = await pool.query(`SELECT p.finding_id AS "findingId",p.diff_digest AS "diffDigest",p.verification_state AS "verificationState",
+      f.oracle_id AS "oracleId",f.target_sha AS "targetSha",
+      EXISTS(SELECT 1 FROM immunenet.approvals a WHERE a.org_id=p.org_id AND a.digest=p.diff_digest AND a.action='repair_pr' AND a.used_at IS NOT NULL) AS "approved"
+      FROM immunenet.patches p JOIN immunenet.findings f USING(org_id,finding_id) WHERE p.org_id=$1 AND p.finding_id=$2`, [actor.orgId, patch[1]]);
+    if (!row) fail(404, "NOT_FOUND", "Patch was not found");
+    return row;
+  }
+  fail(404, "NOT_FOUND", "Unknown endpoint");
 }
 
 const server = createServer(async (request, response) => {
   const correlationId = randomUUID();
   response.setHeader("x-request-id", correlationId);
-  const error = (status: number, code: string, message: string, retryable = false) =>
-    send(response, status, { code, message, retryable, correlation_id: correlationId, details: {} });
-  if (request.method !== "GET") {
-    response.setHeader("allow", "GET");
-    return error(405, "METHOD_NOT_ALLOWED", "This endpoint accepts GET");
-  }
   try {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://localhost");
-    if (pathname === "/healthz") {
-      if (await registry.ready()) return send(response, 200, { ready: true });
-      return error(503, "NOT_READY", "Registry schema is unavailable", true);
-    }
-    if (pathname === "/api/v1/vaccines") return send(response, 200, await registry.explore(searchParams));
-    if (pathname === "/api/v1/changes") return send(response, 200, await registry.changes(searchParams));
-    const detail = /^\/api\/v1\/versions\/([^/]+)$/.exec(pathname);
-    if (detail?.[1]) {
-      const version = await registry.version(decodeURIComponent(detail[1]));
-      if (!version) return error(404, "NOT_FOUND", "Vaccine version was not found");
-      if (version.state === "revoked") return send(response, 410, version);
-      const etag = `"sha256:${createHash("sha256").update(JSON.stringify(version)).digest("hex")}"`;
-      response.setHeader("etag", etag);
-      if (request.headers["if-none-match"] === etag && version.state === "published") {
-        return response.writeHead(304, { "cache-control": "no-cache" }).end();
+    if (request.method === "GET") {
+      if (pathname === "/healthz") return reply(response, await registry.ready() ? 200 : 503, { ready: await registry.ready() });
+      if (pathname === "/api/v1/vaccines") return reply(response, 200, await registry.explore(searchParams));
+      if (pathname === "/api/v1/changes") return reply(response, 200, await registry.changes(searchParams));
+      const detail = /^\/api\/v1\/versions\/([^/]+)$/.exec(pathname);
+      if (detail?.[1]) {
+        const version = await registry.version(decodeURIComponent(detail[1]));
+        if (!version) return reply(response, 404, { code: "NOT_FOUND", message: "Vaccine version was not found" });
+        if (version.state === "revoked") return reply(response, 410, version);
+        const etag = `"${version.digest}"`;
+        response.setHeader("etag", etag);
+        if (request.headers["if-none-match"] === etag) return response.writeHead(304, { "cache-control": "no-cache" }).end();
+        return reply(response, 200, version);
       }
-      return send(response, 200, version);
+      if (/^\/api\/v1\/(jobs|repositories|runs|patches)(\/|$)/.test(pathname)) {
+        const actor = await authenticate(request, "read");
+        return reply(response, 200, await scopedGet(pathname, searchParams, actor));
+      }
+      return reply(response, 404, { code: "NOT_FOUND", message: "Unknown endpoint" });
     }
-    return error(404, "NOT_FOUND", "Unknown endpoint");
+    if (request.method !== "POST") {
+      response.setHeader("allow", "GET, POST");
+      return reply(response, 405, { code: "METHOD_NOT_ALLOWED", message: "This endpoint accepts GET and POST" });
+    }
+    const body = await jsonBody(request);
+    const scope = pathname === "/api/v1/approvals" ? "registry:approve" : pathname === "/api/v1/jobs" || /\/jobs\/[0-9a-f-]+\/cancel$/.test(pathname) ? "jobs:write" : "registry:write";
+    const actor = await authenticate(request, scope);
+    const key = idempotencyKey(request);
+    const ifMatch = request.headers["if-match"];
+    const result = await postWithIdempotency(actor, key, body, (client) => writeRoute(pathname, body, actor, client, ifMatch, key));
+    return reply(response, result.status, result.body);
   } catch (cause) {
-    if (cause instanceof RegistryInputError || cause instanceof URIError) {
-      return error(422, "INVALID_INPUT", "The registry request contains an invalid parameter");
-    }
-    console.error(`Registry request failed (${correlationId})`);
-    return error(503, "REGISTRY_UNAVAILABLE", "The registry is temporarily unavailable", true);
+    if (cause instanceof HttpError) return reply(response, cause.status, { code: cause.code, message: cause.message });
+    if (cause instanceof RegistryInputError || cause instanceof URIError) return reply(response, 422, { code: "INVALID_INPUT", message: "The registry request contains an invalid parameter" });
+    const code = (cause as { code?: string })?.code;
+    if (code === "23505") return reply(response, 409, { code: "CONFLICT", message: "The request conflicts with existing data" });
+    console.error(`API request failed (${correlationId})`);
+    return reply(response, 503, { code: "API_UNAVAILABLE", message: "The API is temporarily unavailable" });
   }
 });
-
 server.requestTimeout = 5000;
 server.listen(port, process.env.IMMUNENET_API_HOST ?? "127.0.0.1", () => console.log(`ImmuneNet API listening on port ${port}`));
-process.once("SIGTERM", () => {
-  server.close(() => void pool.end());
-});
+process.once("SIGTERM", () => server.close(() => void pool.end()));
