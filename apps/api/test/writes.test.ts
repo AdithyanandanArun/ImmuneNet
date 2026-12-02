@@ -197,12 +197,15 @@ test("write, control, job and signature routes use real disposable Postgres", { 
     await connectedDb.query("INSERT INTO immunenet.subscriptions(org_id,repo_id,digest,enforced) VALUES($1,$2,$3,true)", [org, repoId, digest]);
     const repo = await request(`/api/v1/repositories/${repoId}`, tokens.writer);
     assert.equal(repo.body.latestSnapshot.commitSha, currentSha);
-    assert.deepEqual(repo.body.subscriptions, [{ digest, enforced: true }]);
+    assert.deepEqual(repo.body.subscriptions, [{ digest, enforced: true, state: "revoked" }]);
     const [{ id: runId }] = (await connectedDb.query(`INSERT INTO immunenet.runs(org_id,job_id,snapshot_id,manifest_digest,adapter_digest,outcome,bundle_digest)
       VALUES($1,$2,$3,$4,$5,'FAIL',$5) RETURNING id`, [org, createdJob.body.id, repo.body.latestSnapshot.id, digest, evidenceDigest])).rows;
     assert.equal((await request(`/api/v1/runs/${runId}`, tokens.writer)).body.outcome, "FAIL");
     const [{ id: findingId }] = (await connectedDb.query(`INSERT INTO immunenet.findings(org_id,run_id,oracle_id,target_sha)
       VALUES($1,$2,'settles',$3) RETURNING id`, [org, runId, currentSha])).rows;
+    assert.deepEqual((await request(`/api/v1/repositories/${repoId}`, tokens.writer)).body.findings, [
+      { id: findingId, oracleId: "settles", runId, targetSha: currentSha },
+    ]);
     const diff = "@@ -1 +1 @@\n-before\n+after\n";
     const diffDigest = `sha256:${createHash("sha256").update(diff).digest("hex")}`;
     const verification = { frozen: { manifestDigest: digest }, targetChecks: [{ exitCode: 0 }] };

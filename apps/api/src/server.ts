@@ -141,7 +141,7 @@ async function writeRoute(pathname: string, body: Record<string, unknown>, actor
     if (typeof body.reason !== "string" || body.reason.length < 1 || body.reason.length > 1000) fail(422, "INVALID_REASON", "Transition reason must contain 1 to 1000 characters");
     const match = ifMatch;
     if (match !== `"${digest}"` && match !== digest) fail(412, "PRECONDITION_FAILED", "If-Match must contain this version digest ETag");
-    const { rows: [current] } = await client.query(`SELECT p.state,v.vaccine_id FROM immunenet.publications p JOIN immunenet.vaccine_versions v USING(digest) JOIN immunenet.vaccines z ON z.id=v.vaccine_id WHERE p.digest=$1 AND z.org_id=$2 FOR UPDATE`, [digest, actor.orgId]);
+    const { rows: [current] } = await client.query(`SELECT p.state FROM immunenet.publications p JOIN immunenet.vaccine_versions v USING(digest) JOIN immunenet.vaccines z ON z.id=v.vaccine_id WHERE p.digest=$1 AND z.org_id=$2 FOR UPDATE OF p`, [digest, actor.orgId]);
     if (!current) fail(404, "NOT_FOUND", "Version was not found in this organization");
     if (body.to === "pending_review") {
       if (current.state !== "draft") fail(409, "INVALID_TRANSITION", "Only drafts can enter review");
@@ -221,15 +221,21 @@ async function scopedGet(pathname: string, params: URLSearchParams, actor: Actor
     const { rows: [repo] } = await pool.query(`SELECT r.id,r.repo_ref AS "repoRef",
       (SELECT jsonb_build_object('id',s.id,'commitSha',s.commit_sha,'lockDigest',s.lock_digest,'indexStatus',s.index_status)
        FROM immunenet.snapshots s WHERE s.repo_id=r.id ORDER BY s.created_at DESC,s.id DESC LIMIT 1) AS "latestSnapshot",
-      coalesce((SELECT jsonb_agg(jsonb_build_object('digest',sub.digest,'enforced',sub.enforced) ORDER BY sub.digest)
-       FROM immunenet.subscriptions sub WHERE sub.repo_id=r.id),'[]'::jsonb) AS subscriptions
+      coalesce((SELECT jsonb_agg(jsonb_build_object('digest',sub.digest,'enforced',sub.enforced,'state',p.state) ORDER BY sub.digest)
+       FROM immunenet.subscriptions sub LEFT JOIN immunenet.publications p USING(digest) WHERE sub.repo_id=r.id),'[]'::jsonb) AS subscriptions,
+      coalesce((SELECT jsonb_agg(found) FROM (
+        SELECT f.id,f.oracle_id AS "oracleId",f.run_id AS "runId",f.target_sha AS "targetSha"
+        FROM immunenet.findings f JOIN immunenet.runs run ON run.id=f.run_id AND run.org_id=f.org_id
+        JOIN immunenet.snapshots s ON s.id=run.snapshot_id AND s.org_id=run.org_id
+        WHERE s.repo_id=r.id AND f.org_id=r.org_id ORDER BY s.created_at DESC,f.id LIMIT 20
+       ) found),'[]'::jsonb) AS findings
       FROM immunenet.repositories r WHERE r.org_id=$1 AND r.id=$2`, [actor.orgId, repository[1]]);
     if (!repo) fail(404, "NOT_FOUND", "Repository was not found");
     return repo;
   }
   const run = /^\/api\/v1\/runs\/([^/]+)$/.exec(pathname);
   if (run?.[1] && uuid(run[1])) {
-    const { rows: [row] } = await pool.query("SELECT id,manifest_digest AS \"manifestDigest\",outcome,bundle_digest AS \"bundleDigest\" FROM immunenet.runs WHERE org_id=$1 AND id=$2", [actor.orgId, run[1]]);
+    const { rows: [row] } = await pool.query("SELECT id,job_id AS \"jobId\",manifest_digest AS \"manifestDigest\",outcome,bundle_digest AS \"bundleDigest\" FROM immunenet.runs WHERE org_id=$1 AND id=$2", [actor.orgId, run[1]]);
     if (!row) fail(404, "NOT_FOUND", "Run was not found");
     return row;
   }

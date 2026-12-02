@@ -8,12 +8,13 @@ type Repository = { id: string; repoRef: string };
 type Snapshot = { id: string; commitSha: string; lockDigest: string; indexStatus: string };
 type RepositoryDetail = Repository & {
   latestSnapshot: Snapshot | null;
-  subscriptions: { digest: string; enforced: boolean }[];
+  subscriptions: { digest: string; enforced: boolean; state?: string }[];
+  findings?: { id: string; oracleId: string; runId: string; targetSha: string }[];
 };
 type Job = { id: string; kind: string; state: string; createdAt: string };
 type JobDetail = Job & { input?: unknown; result?: unknown; attempt: number; maxAttempts: number };
 type JobEvent = { state?: string; action?: string; createdAt: string };
-type Run = { id: string; manifestDigest: string; outcome: string; bundleDigest: string };
+type Run = { id: string; jobId?: string; manifestDigest: string; outcome: string; bundleDigest: string };
 type Patch = {
   findingId: string;
   diffDigest: string;
@@ -94,13 +95,21 @@ export async function repositoryPage(id: string): Promise<Page> {
     const subscriptionHtml = subscriptions.length
       ? `<ul class="subscription-list">${subscriptions.map((sub) => {
         const link = digestPattern.test(sub.digest) ? `<a href="/vaccines/${encodeURIComponent(sub.digest)}">Open vaccine version</a>` : `<span class="muted">Digest unavailable</span>`;
-        return `<li><code>${escapeHtml(sub.digest)}</code><span class="subscription-meta">${sub.enforced ? badge("enforced", "Enforced") : badge("not_enforced", "Not enforced")} ${link}</span></li>`;
+        return `<li><code>${escapeHtml(sub.digest)}</code><span class="subscription-meta">${sub.enforced ? badge("enforced", "Enforced") : badge("not_enforced", "Not enforced")} ${sub.state ? badge(sub.state) : ""} ${link}</span></li>`;
       }).join("")}</ul>`
       : `<p class="muted">No vaccines are subscribed to this repository.</p>`;
+    const findings = (repo.findings ?? []).filter((finding) => isUuid(finding.id) && isUuid(finding.runId));
+    const findingsHtml = findings.length
+      ? `<ul class="subscription-list">${findings.map((finding) =>
+        `<li><strong>${escapeHtml(finding.oracleId)}</strong><code>${escapeHtml(finding.targetSha)}</code>
+          <span class="subscription-meta"><a href="/runs/${finding.runId}">View run</a><a href="/patches/${finding.id}">Review repair</a></span></li>`
+      ).join("")}</ul>`
+      : `<p class="muted">No findings recorded for this repository.</p>`;
     const body = `<p class="breadcrumb"><a href="/repositories">Repositories</a><span aria-hidden="true">/</span><span>${escapeHtml(repo.repoRef)}</span></p>
       <section class="detail-heading"><div><p class="eyebrow">REPOSITORY / ${escapeHtml(repo.id)}</p><h1 class="break-word">${escapeHtml(repo.repoRef)}</h1></div></section>
       <div class="detail-grid"><div class="detail-main">
         <section class="detail-panel"><h2>Latest snapshot</h2>${snapshotHtml}</section>
+        <section class="detail-panel"><h2>Findings</h2>${findingsHtml}</section>
       </div><aside class="detail-side"><section class="detail-panel"><h2>Vaccine subscriptions</h2>${subscriptionHtml}</section></aside></div>`;
     return { status: 200, html: layout(repo.repoRef, body, "repositories") };
   } catch (error) {
@@ -183,7 +192,7 @@ export async function runPage(id: string): Promise<Page> {
       <section class="detail-heading"><div><p class="eyebrow">RUN</p><h1>Run outcome</h1><p class="mono break-word muted">${escapeHtml(run.id)}</p></div><div class="heading-status">${badge(outcome, outcome.replaceAll("_", " ").toLowerCase())}</div></section>
       <div class="detail-grid"><div class="detail-main">
         <section class="detail-panel"><h2>Recorded evidence</h2><dl class="meta-grid"><div><dt>Vaccine version</dt><dd>${manifestLink}</dd></div><div><dt>Bundle digest</dt><dd class="mono break-word">${escapeHtml(run.bundleDigest)}</dd></div></dl></section>
-      </div><aside class="detail-side"><section class="detail-panel"><p class="eyebrow">READ ONLY</p><p class="muted">Run evidence is shown as the registry recorded it. Logs and artifacts are not part of this view.</p></section></aside></div>`;
+      </div>${isUuid(run.jobId) ? `<aside class="detail-side"><section class="detail-panel"><h2>Job</h2><a href="/jobs/${run.jobId}">View result and events</a></section></aside>` : ""}</div>`;
     return { status: 200, html: layout("Run outcome", body, "jobs") };
   } catch (error) {
     return upstreamPage(error, "Run", "jobs");
