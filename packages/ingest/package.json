@@ -1,0 +1,11 @@
+{
+  "name": "@immunenet/ingest",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@immunenet/inference": "0.1.0",
+    "@immunenet/protocol": "0.1.0"
+  }
+}
