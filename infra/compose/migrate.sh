@@ -100,16 +100,18 @@ GRANT INSERT ON
   immunenet.registry_changes,
   immunenet.jobs
   TO immunenet_api_writer;
-GRANT UPDATE ON
+REVOKE UPDATE ON
   immunenet.publications,
   immunenet.approvals,
   immunenet.registry_cursor,
   immunenet.jobs
-  TO immunenet_api_writer;
--- The transition route locks all joined rows. Column-level UPDATE is enough for
--- SELECT ... FOR UPDATE and keeps the immutable registry rows read-only in practice.
-GRANT UPDATE (owner_id) ON immunenet.vaccines TO immunenet_api_writer;
-GRANT UPDATE (digest) ON immunenet.vaccine_versions TO immunenet_api_writer;
+  FROM immunenet_api_writer;
+REVOKE UPDATE (owner_id) ON immunenet.vaccines FROM immunenet_api_writer;
+REVOKE UPDATE (digest) ON immunenet.vaccine_versions FROM immunenet_api_writer;
+GRANT UPDATE (state) ON immunenet.publications TO immunenet_api_writer;
+GRANT UPDATE (used_at) ON immunenet.approvals TO immunenet_api_writer;
+GRANT UPDATE (last_sequence) ON immunenet.registry_cursor TO immunenet_api_writer;
+GRANT UPDATE (state, lease_token, lease_until, worker_id) ON immunenet.jobs TO immunenet_api_writer;
 GRANT USAGE ON SEQUENCE immunenet.audit_id_seq TO immunenet_api_writer;
 GRANT EXECUTE ON FUNCTION immunenet.transition_registry(immunenet.sha256, immunenet.publication_state, uuid, uuid, text, text) TO immunenet_api_writer;
 GRANT EXECUTE ON FUNCTION immunenet.consume_approval(uuid, uuid, uuid, text, immunenet.sha256) TO immunenet_api_writer;
@@ -124,7 +126,10 @@ SELECT format('CREATE ROLE immunenet_worker LOGIN NOSUPERUSER NOCREATEDB NOCREAT
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'immunenet_worker') \gexec
 ALTER ROLE immunenet_worker WITH LOGIN PASSWORD :'worker_password';
 GRANT USAGE ON SCHEMA immunenet TO immunenet_worker;
-GRANT SELECT, UPDATE ON immunenet.jobs TO immunenet_worker;
+GRANT SELECT ON immunenet.jobs TO immunenet_worker;
+REVOKE UPDATE ON immunenet.jobs FROM immunenet_worker;
+GRANT UPDATE (state, result, available_at, lease_token, lease_until, worker_id, attempt)
+  ON immunenet.jobs TO immunenet_worker;
 GRANT EXECUTE ON FUNCTION immunenet.claim_job(uuid, uuid, interval) TO immunenet_worker;
 GRANT EXECUTE ON FUNCTION immunenet.settle_job(uuid, uuid, uuid, uuid, immunenet.job_state, jsonb, interval) TO immunenet_worker;
 SQL

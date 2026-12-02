@@ -95,8 +95,8 @@ The default `compose.yaml` stays read-only and keeps the same reader role. Addin
 | Role | Use | Explicit grants |
 | --- | --- | --- |
 | `immunenet_registry_reader` | Default read-only API | `USAGE` on schema `immunenet`; `SELECT` on the three public registry views only (unchanged) |
-| `immunenet_api_writer` | Writable API | Public-view reads plus scoped API reads; `INSERT` on `vaccines`, `vaccine_versions`, `publications`, `approvals`, `api_idempotency`, `audit`, `registry_changes`, `jobs`; `UPDATE` on `publications`, `approvals`, `registry_cursor`, `jobs`; column-only `UPDATE` on `vaccines(owner_id)` and `vaccine_versions(digest)` for the `SELECT ... FOR UPDATE` row locks; `EXECUTE` on `transition_registry`, `consume_approval`, `cancel_job`; `USAGE` on `audit_id_seq` |
-| `immunenet_worker` | Job queue | `SELECT, UPDATE` on `jobs`; `EXECUTE` on `claim_job` and `settle_job` only |
+| `immunenet_api_writer` | Writable API | Registry and organization reads, API inserts, and updates to the publication state, approval consumption, registry cursor, and job cancellation columns |
+| `immunenet_worker` | Job queue | Reads jobs, updates lease and result columns, and executes `claim_job` and `settle_job` |
 
 The API and worker connect as their roles; neither uses the owner URL. The owner password is still used by `migrate` and backup/restore only.
 
@@ -106,6 +106,7 @@ The API and worker connect as their roles; neither uses the owner URL. The owner
 # Merge the extra keys into the existing env file, then fill them in.
 cp infra/compose/writable.env.example infra/compose/.env   # or append its keys to an existing .env
 mkdir -p infra/compose/secrets
+chmod 0700 infra/compose/secrets
 openssl genpkey -algorithm ed25519 -out infra/compose/secrets/registry-signing-key.pem
 chmod 0444 infra/compose/secrets/registry-signing-key.pem  # see the key-permission note below
 
@@ -116,6 +117,8 @@ docker compose -p immunenet-writable \
 ```
 
 The override replaces the base port list, so only `127.0.0.1:14110` (API) and `127.0.0.1:14220` (marketplace) are published. Set `IMMUNENET_WRITABLE_API_HOST_PORT` / `IMMUNENET_WRITABLE_MARKETPLACE_HOST_PORT` to move them.
+
+Set `IMMUNENET_MARKETPLACE_API_TOKEN` to an organization token with the `read` scope to enable the local repository and run pages. See the [demo](../demo/README.md) for provisioning disposable actors and credentials.
 
 The signing key is a read-only bind mount at `/run/secrets/registry_signing_key`; Compose `secrets:` was not used because it mounts the file root-owned mode `0400`, which the non-root `node` user cannot read. Under rootless Docker the host uid is mapped to container root, so a `0400` host file also appears root-owned. For this local runbook `chmod 0444` is required; keep the key outside git (`infra/compose/secrets/` is ignored) and use a real secret store plus a properly mapped uid in non-local deployments.
 
@@ -239,6 +242,6 @@ docker compose -f infra/compose/compose.yaml --env-file infra/compose/.env down 
 
 - The worker is opt-in (`compose.writable.yaml`). It cannot run image-backed checks because the container has no Docker access; only path-scope, queue claim/settle, and index-only/no-op checks were exercised there. Image-backed execution still needs a host runner.
 - The writable signing key is a local file bind mount. Production should use a secret manager or a Docker secret with an ownership mapping the API user can read.
-- There are no metrics or log shipping.
-- The GitHub workflow in `.github/workflows/immunenet-check.example.yml` has not run on GitHub. Its YAML parses, and `immunenet check` rejects the placeholder lock in `infra/examples/immunenet.lock.example.json` with exit `3`, as it should.
-- TLS and authentication are not configured. The API and marketplace are reachable only through loopback on the host.
+- Worker metrics are available inside its container on port 4300. The local stack has no metrics collection, log shipping, or TLS.
+- The [locked-check GitHub workflow template](../../.github/workflows/immunenet-check.yml.example) requires an approved lock and a matching image archive from the target repository's pipeline.
+- The API checks scoped tokens for private reads and writes. Token-backed marketplace pages are intended for a trusted local operator.

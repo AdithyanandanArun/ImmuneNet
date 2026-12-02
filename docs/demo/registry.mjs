@@ -120,9 +120,10 @@ if (option === "--revoke") {
 
   const publicKey = createPublicKey(createPrivateKey(await readFile(signingKeyPath))).export({ format: "pem", type: "spki" });
   await writeFile(publicKeyPath, publicKey);
+  const localLock = { schema_version: 1, vaccines: [{ digest }] };
   for (const repo of repoPaths) {
     execFileSync("git", ["init", "-q", repo]);
-    await writeFile(join(repo, "immunenet.lock.json"), JSON.stringify({ schema_version: 1, vaccines: [{ digest }] }));
+    await writeFile(join(repo, "immunenet.lock.json"), JSON.stringify(localLock));
   }
   syncBoth(published.sequence, false);
 
@@ -140,8 +141,8 @@ if (option === "--revoke") {
   const [repoId, runId, findingId] = sql(`WITH repo AS (
       INSERT INTO repositories(org_id,repo_ref) VALUES(${literal(org)},${literal(buggy.repository)}) RETURNING id
     ), snapshot AS (
-      INSERT INTO snapshots(org_id,repo_id,commit_sha,index_status)
-      SELECT ${literal(org)},id,${literal(buggy.revision)},'ready' FROM repo RETURNING id
+      INSERT INTO snapshots(org_id,repo_id,commit_sha,index_status,lock_digest)
+      SELECT ${literal(org)},id,${literal(buggy.revision)},'pending',${literal(digestJson(localLock))} FROM repo RETURNING id
     ), subscription AS (
       INSERT INTO subscriptions(org_id,repo_id,digest,enforced)
       SELECT ${literal(org)},id,${literal(digest)},true FROM repo
