@@ -150,9 +150,16 @@ test("write, control, job and signature routes use real disposable Postgres", { 
     const detail = await request(`/api/v1/versions/${digest}`);
     assert.equal(detail.headers.get("etag"), etag);
     assert.equal((await fetch(base + `/api/v1/versions/${digest}`, { headers: { "if-none-match": etag } })).status, 304);
+    const supersedeApproval = await createApproval(digest, "approval-supersede");
+    const superseded = await request(`/api/v1/versions/${digest}/transitions`, tokens.writer, { to: "superseded", reason: "replaced", approvalId: supersedeApproval.body.id }, "supersede-1", { "if-match": etag });
+    assert.equal(superseded.body.state, "superseded");
+    const supersedeSync = await syncRegistry({ address: base, publicKey, cached: sync.cache, approved: [digest] });
+    assert.equal(supersedeSync.summary.cursor, "2");
     const revocation = await request("/api/v1/approvals", tokens.reviewer, { actorId: actor, action: "revoke", target: digest, expiresAt: new Date(Date.now() + 60_000).toISOString() }, "approval-revoke");
     const revoked = await request(`/api/v1/versions/${digest}/transitions`, tokens.writer, { to: "revoked", reason: "withdrawn", approvalId: revocation.body.id }, "revoke-1", { "if-match": etag });
     assert.equal(revoked.body.state, "revoked");
+    const revokeSync = await syncRegistry({ address: base, publicKey, cached: supersedeSync.cache, approved: [digest] });
+    assert.deepEqual(revokeSync.summary.revoked, [digest]);
 
     phase = "job controls and token leak check";
     const createdJob = await request("/api/v1/jobs", tokens.writer, { kind: "check", payload: { digest } }, "job-create");

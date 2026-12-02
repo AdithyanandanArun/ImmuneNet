@@ -20,5 +20,18 @@ CREATE TABLE api_idempotency (
   PRIMARY KEY (actor_id, idempotency_key)
 );
 
+CREATE OR REPLACE FUNCTION consume_approval(tenant uuid, actor uuid, approval uuid, operation text, target sha256)
+  RETURNS boolean LANGUAGE plpgsql SET search_path = immunenet, pg_catalog AS $$
+BEGIN
+  UPDATE approvals SET used_at = statement_timestamp()
+  FROM memberships reviewer
+  WHERE approvals.id = approval AND approvals.org_id = tenant AND approvals.actor_id = actor AND
+    approvals.action = CASE WHEN operation = 'superseded' THEN 'published' ELSE operation END AND
+    approvals.digest = target AND approvals.used_at IS NULL AND approvals.expires_at > statement_timestamp() AND
+    reviewer.org_id = tenant AND reviewer.user_id = approvals.approved_by AND reviewer.role IN ('admin', 'reviewer');
+  RETURN FOUND;
+END;
+$$;
+
 REVOKE ALL ON api_tokens, api_idempotency FROM PUBLIC;
 COMMIT;
