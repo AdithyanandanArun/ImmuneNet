@@ -1,23 +1,27 @@
-**Workflow** — Turn a software failure from one repository into a regression check that can run in another.
+**Workflow** — Engineers repeatedly investigate related behavioural failures across repositories.
 
 **Input** — Historical issues and patches, repository code and tests, and developer tasks.
 
-**Action** — Package the failing behaviour as a portable experiment, adapt and verify it against independent repositories, propose a repair, and publish qualified versions for reuse.
+**Action** — Generate, transfer, verify, repair, evolve and distribute portable regression experiments.
 
-**Proof** — The project will record fail/pass traces, existing test results, and a measured comparison with a frontier-agent baseline.
+**Proof** — Pinned fail/pass traces, existing test results, and a measured retrieval comparison.
 
 # ImmuneNet
 
 ImmuneNet is an Infer-a-Thon Track 2 project. It calls a portable regression experiment a *vaccine*. A vaccine specifies the expected behaviour, prerequisites, test steps, and pass/fail criteria. A repository-specific adapter connects those steps to the target code.
 
-The proposed MVP focuses on JavaScript and TypeScript concurrency behaviour in Node.js, including handling stale results, settling cancelled operations, and preventing duplicate execution where the API promises deduplication.
+The MVP focuses on JavaScript and TypeScript concurrency behaviour in Node.js, including stale results, cancelled operations, and duplicate execution where the API promises deduplication.
 
 ## Project status
 
-The workspace includes the vaccine protocol, a local runner for reviewed adapters, repository indexing, hybrid retrieval, and a registry with public discovery. Source replays cover queued cancellation, stale completion, and duplicate execution. The queued cancellation vaccine reached Level 3 by passing on Qyu with a reviewed adapter. Live SIE extraction, embedding, and reranking passed against a local server. The release benchmark is pending.
+Three historical cases replay from pinned source revisions. The queued-cancellation case reached Level 3 with a reviewed Qyu adapter. A scoped p-queue repair passed the original frozen check and all 166 upstream tests. Bounded evolution searched six variants and recorded no distinct discovery.
+
+Live SIE extraction, embedding, and reranking passed against a local server. On four pinned repository pairs, lexical retrieval placed the expected file in the top five for zero pairs, dense plus lexical for one, and full SIE retrieval with reranking for two. The [ablation](fixtures/evaluation/retrieval/README.md) records the held-out miss and timing and usage limitations.
 
 - [Technical design PDF](docs/Immunenet_Technical_Design.pdf)
 - [Execution plan](docs/EXECUTION_PLAN.md)
+- [Run the release demo](docs/demo/README.md)
+- [Run the local Compose stack](docs/operations/README.md)
 - [Replay the first historical case](fixtures/cases/p-queue-241-queued-abort/README.md)
 - [Replay the Qyu transfer](fixtures/transfer/queue-cancellation.md#isolated-qyu-transfer-replay)
 - [Replay stale page completion](fixtures/cases/swr-4355-stale-page/README.md)
@@ -31,7 +35,7 @@ npm ci --include=dev --ignore-scripts
 npm run verify
 ```
 
-The local CLI exposes `doctor`, `validate`, `index`, `import`, `scan`, `qualify`, `sync`, and `check`. Run `npm exec --offline -- immunenet --help` for usage. Import reads public GitHub issue and pull request evidence. The optional `--extract` flag uses the configured SIE endpoint to suggest source-backed fields.
+Run `npm exec --offline -- immunenet --help` for the CLI or `npm run pack:cli` for an installable local tarball. The [MCP server](packages/mcp/README.md) exposes discovery, inspection and approved local checks to a client over stdio. Import reads public GitHub issues and pull requests. The optional `--extract` flag uses SIE to suggest source-backed fields.
 
 `scan --vaccine <manifest.json> --repo <path>` ranks evidence in a pinned Git revision using local lexical search. The optional `--sie` flag sends eligible excerpts to the configured SIE endpoint for dense retrieval and reranking. Scan results list source spans for applicability review.
 
@@ -40,6 +44,8 @@ The local CLI exposes `doctor`, `validate`, `index`, `import`, `scan`, `qualify`
 `check` replays approved checks at an exact local Git revision and reports stable exit codes for CI. [Required check setup](docs/CHECKS.md)
 
 The Docker runner handles reviewed local fixtures. The host verifier recomputes each assertion from the returned trace. Evidence still depends on the adapter observing the target accurately, so publishing or reusing results requires a reviewed adapter and pinned runner image.
+
+The writable demo shows approved publication, signed sync into two local repositories, revocation, and a denied job. Separate independent transfers and verified repairs for SWR and async-cache-dedupe, the frontier-agent comparison, and a live GitHub required check remain open.
 
 ## License
 
