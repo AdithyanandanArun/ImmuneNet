@@ -10,7 +10,9 @@ const fixture = fileURLToPath(new URL("../../../fixtures/cases/p-queue-241-queue
 const repository = fileURLToPath(new URL("../../..", import.meta.url));
 
 function cli(...args: string[]) {
-  return spawnSync(process.execPath, [executable, ...args], { encoding: "utf8" });
+  const result = spawnSync(process.execPath, [executable, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  if (result.error) throw result.error;
+  return result;
 }
 
 test("validate returns the pinned historical manifest digest as JSON", () => {
