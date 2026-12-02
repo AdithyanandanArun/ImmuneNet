@@ -28,7 +28,7 @@ npm ci --include=dev --ignore-scripts
 npm run verify
 ```
 
-The local CLI exposes `doctor`, `validate`, `index`, `import`, and `scan`. Run `npm exec --offline -- immunenet --help` for usage. Import reads public GitHub issue and pull request evidence. The optional `--extract` flag uses the configured SIE endpoint to suggest source-backed fields.
+The local CLI exposes `doctor`, `validate`, `index`, `import`, `scan`, and `qualify`. Run `npm exec --offline -- immunenet --help` for usage. Import reads public GitHub issue and pull request evidence. The optional `--extract` flag uses the configured SIE endpoint to suggest source-backed fields.
 
 `scan --vaccine <manifest.json> --repo <path>` ranks evidence in a pinned Git revision using local lexical search. The optional `--sie` flag sends eligible excerpts to the configured SIE endpoint for dense retrieval and reranking. Scan results list source spans for applicability review.
 

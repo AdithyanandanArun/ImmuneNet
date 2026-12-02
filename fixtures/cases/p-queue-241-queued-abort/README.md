@@ -26,6 +26,19 @@ Each revision runs three times. The JSON lines include the checked revision, loc
 
 To repeat the check using the two images from your own earlier run, pass `--reuse-images` in place of the Git clone path. Reuse is for a replay of locally built images with the same subject lockfile.
 
+### CLI qualification through the independent target
+
+After building the two source images and the [Qyu transfer image](../../transfer/queue-cancellation.md#isolated-qyu-transfer-replay), generate a plan from those local images and fixtures. Review its artifact digests and applicability citations before running it.
+
+```sh
+mkdir -p .immunenet/runs
+node fixtures/cases/p-queue-241-queued-abort/qualification-plan.ts > .immunenet/runs/queue-qualification-plan.json
+npm exec --offline -- immunenet qualify fixtures/cases/p-queue-241-queued-abort/vaccine.json \
+  --plan .immunenet/runs/queue-qualification-plan.json
+```
+
+The CLI retains the highest level earned when a later stage fails. Level 1 requires three matching buggy-revision failures with passing controls. Level 2 also requires three matching corrected-revision passes. Level 3 adds three matching runs against the independent target, with valid controls. The plan can omit later stages to request a narrower check.
+
 ### Standalone upstream replay
 
 From an isolated checkout of either pinned revision, install the pinned runtime dependencies without running package scripts, then execute the replay with a pinned `tsx` runner:

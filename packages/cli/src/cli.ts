@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { assessApplicability, matchVaccineToRepository } from "@immunenet/engine";
+import { assessApplicability, matchVaccineToRepository, qualifyManifest } from "@immunenet/engine";
 import { indexRepository } from "@immunenet/indexer";
 import { createInferenceClient, inspectEnvironment, loadInferenceConfig, ProviderError } from "@immunenet/inference";
 import { extractSourceClaims, importSource, SourceUnavailableError } from "@immunenet/ingest";
@@ -17,6 +18,7 @@ const help = `Usage: immunenet <command> [options]
         [--base <ref>] [--json]
   scan --vaccine <manifest.json>               Rank evidence in a pinned local Git snapshot
        [--repo <path>] [--revision <ref>] [--sie] [--json]
+  qualify <manifest.json> --plan <plan.json>  Replay reviewed source and transfer stages as JSON
   --help                                      Show command help
   --version                                   Show the CLI version`;
 
@@ -100,6 +102,21 @@ async function main(args: string[]): Promise<void> {
       } finally {
         await inference.close();
       }
+      return;
+    }
+    case "qualify": {
+      const { values, positionals } = parseArgs({
+        args: rest, allowPositionals: true, options: { plan: { type: "string" } },
+      });
+      if (!values.plan || positionals.length !== 1) {
+        throw new Error("Usage: immunenet qualify <manifest.json> --plan <plan.json>");
+      }
+      const planPath = resolve(values.plan);
+      const manifest = JSON.parse(await readFile(positionals[0]!, "utf8"));
+      const reviewedPlan = JSON.parse(await readFile(planPath, "utf8"));
+      const qualification = await qualifyManifest(manifest, reviewedPlan, dirname(planPath));
+      console.log(JSON.stringify(qualification));
+      if (qualification.failure) process.exitCode = 2;
       return;
     }
     case "scan": {

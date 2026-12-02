@@ -10,6 +10,8 @@
   "dependencies": {
     "@immunenet/indexer": "0.1.0",
     "@immunenet/inference": "0.1.0",
-    "@immunenet/protocol": "0.1.0"
+    "@immunenet/protocol": "0.1.0",
+    "@immunenet/runner": "0.1.0",
+    "@sinclair/typebox": "0.34.52"
   }
 }
