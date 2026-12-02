@@ -12,7 +12,6 @@ COPY package.json package-lock.json ./
 COPY apps/ ./apps/
 COPY packages/ ./packages/
 RUN npm ci --omit=dev --ignore-scripts
-COPY infra/compose/tcp-forward.mjs ./infra/compose/tcp-forward.mjs
 USER node
 
 FROM ${PGVECTOR_IMAGE} AS migrate

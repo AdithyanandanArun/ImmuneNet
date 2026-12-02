@@ -10,7 +10,7 @@ set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 compose_file="$script_dir/compose.yaml"
-app_services=(api marketplace marketplace-edge)
+app_services=(api marketplace)
 
 dump=${1:-}
 if [[ -z "$dump" || "${2:-}" != "--yes" ]]; then

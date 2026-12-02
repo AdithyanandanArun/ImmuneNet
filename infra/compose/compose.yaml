@@ -129,9 +129,9 @@ services:
     <<: *hardening
     restart: unless-stopped
     environment:
-      # The marketplace binds 127.0.0.1 and ignores any host setting, so it
-      # listens on an internal port; marketplace-edge forwards the public port.
-      IMMUNENET_MARKETPLACE_PORT: "4201"
+      # Listen on all container interfaces; the host publishes it on 127.0.0.1 only.
+      IMMUNENET_MARKETPLACE_HOST: 0.0.0.0
+      IMMUNENET_MARKETPLACE_PORT: "4200"
       IMMUNENET_API_URL: http://api:4100
     ports:
       - "127.0.0.1:${IMMUNENET_MARKETPLACE_HOST_PORT:-4200}:4200"
@@ -151,26 +151,6 @@ services:
         limits:
           cpus: "0.5"
           memory: 256M
-
-  # Shares the marketplace network namespace and forwards 0.0.0.0:4200 to the
-  # marketplace loopback listener on 4201. Owns no ports of its own.
-  marketplace-edge:
-    build:
-      <<: *app-build
-      target: app
-    image: immunenet-app:local
-    command: ["node", "infra/compose/tcp-forward.mjs", "4200", "127.0.0.1", "4201"]
-    <<: *hardening
-    restart: unless-stopped
-    network_mode: "service:marketplace"
-    depends_on:
-      marketplace:
-        condition: service_started
-    deploy:
-      resources:
-        limits:
-          cpus: "0.1"
-          memory: 64M
 
   # Background worker placeholder: disabled by default (profile "worker").
   # Enable it only after apps/worker defines its entrypoint, image, and env.

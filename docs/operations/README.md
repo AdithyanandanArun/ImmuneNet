@@ -105,7 +105,7 @@ infra/compose/restore.sh /tmp/immunenet-check.dump        # refuses, exit 2
 infra/compose/restore.sh /tmp/immunenet-check.dump --yes
 ```
 
-`restore.sh` validates the archive with `pg_restore --list`, stops `api`, `marketplace`, and `marketplace-edge`, runs `pg_restore --clean --if-exists --no-owner --single-transaction --exit-on-error`, then starts the stopped services again with `up -d --wait`. The restore needs the reader role that `migrate` creates, because the dump keeps its `GRANT` statements. Run `up` before restoring into a new volume.
+`restore.sh` validates the archive with `pg_restore --list`, stops `api` and `marketplace`, runs `pg_restore --clean --if-exists --no-owner --single-transaction --exit-on-error`, then starts the stopped services again with `up -d --wait`. The restore needs the reader role that `migrate` creates, because the dump keeps its `GRANT` statements. Run `up` before restoring into a new volume.
 
 Marker test (observed): a row was inserted before the backup, a second row after it, and the restore was run.
 
@@ -127,7 +127,6 @@ The reader still reads `registry_public_changes` after the restore, and the API 
 | `postgres` | 2 | 1 GiB | read-only, `/tmp` and `/var/run/postgresql` on tmpfs, data in volume `pgdata` | runs as `999:999` |
 | `api` | 0.5 | 256 MiB | read-only, `/tmp` on tmpfs | runs as `node` |
 | `marketplace` | 0.5 | 256 MiB | read-only, `/tmp` on tmpfs | runs as `node` |
-| `marketplace-edge` | 0.1 | 64 MiB | read-only, `/tmp` on tmpfs | shares the marketplace network namespace |
 | `migrate` | 0.5 | 256 MiB | read-only, `/tmp` on tmpfs | runs as `postgres`, exits after migrating |
 
 Every service has `cap_drop: ALL`, `no-new-privileges`, and `init: true`. Inspection of the running containers confirmed `ReadonlyRootfs=true`, `CapDrop=[ALL]`, the `no-new-privileges` option, and the memory and CPU values above. A write to `/app` inside the API container fails with `Read-only file system`. `postgres` has no host port binding.
@@ -161,7 +160,6 @@ docker compose -f infra/compose/compose.yaml --env-file infra/compose/.env down 
 
 ## Known gaps
 
-- `apps/marketplace` hard-codes `127.0.0.1` for its listener, so a published port cannot reach it from inside a container. The `marketplace-edge` sidecar works around this by sharing the marketplace network namespace and forwarding `0.0.0.0:4200` to the loopback listener on `4201`. Remove the sidecar once the marketplace accepts a host setting.
 - There is no `worker` service. The Compose file keeps a commented `worker` profile placeholder. It has no command because `apps/worker` does not define one yet.
 - There are no metrics or log shipping.
 - The GitHub workflow in `.github/workflows/immunenet-check.example.yml` has not run on GitHub. Its YAML parses, and `immunenet check` rejects the placeholder lock in `infra/examples/immunenet.lock.example.json` with exit `3`, as it should.

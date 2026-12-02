@@ -217,6 +217,7 @@ const server = createServer(async (request, response) => {
   response.end(html);
 });
 
-server.listen(port, "127.0.0.1", () => {
-  console.log(`ImmuneNet Marketplace listening on http://127.0.0.1:${port}`);
+const host = process.env.IMMUNENET_MARKETPLACE_HOST ?? "127.0.0.1";
+server.listen(port, host, () => {
+  console.log(`ImmuneNet Marketplace listening on http://${host}:${port}`);
 });
