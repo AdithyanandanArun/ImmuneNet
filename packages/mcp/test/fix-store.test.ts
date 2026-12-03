@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { digestJson } from "@immunenet/protocol";
 import { openFixStore, type FixInput } from "../src/fix-store.ts";
 
@@ -36,6 +37,56 @@ test("fix store persists records and deduplicates identical content", () => {
     assert.equal(statSync(path).mode & 0o777, 0o600);
     assert.ok(readFileSync(path).length > 0);
   } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a legacy fix is searchable and its model-specific vectors survive restart", () => {
+  const directory = mkdtempSync(join(tmpdir(), "immunenet-fix-vector-"));
+  const path = join(directory, "fixes.sqlite");
+  try {
+    const legacy = new DatabaseSync(path);
+    legacy.exec("CREATE TABLE fixes (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, content TEXT NOT NULL)");
+    const id = digestJson(fix);
+    legacy.prepare("INSERT INTO fixes VALUES (?, ?, ?)").run(id, new Date().toISOString(), JSON.stringify(fix));
+    legacy.close();
+    const current = openFixStore(path);
+    assert.deepEqual(current.lexical('request "retry"'), [id]);
+    assert.deepEqual(current.lexical(")("), []);
+    current.putVector(id, "first-model", Float32Array.of(0.6, 0.8));
+    current.close();
+    const reopened = openFixStore(path);
+    try {
+      assert.deepEqual(reopened.getVector(id, "first-model"), Float32Array.of(0.6, 0.8));
+      assert.equal(reopened.getVector(id, "second-model"), undefined);
+    } finally { reopened.close(); }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("synchronized fixes observe retired state and outcome once across replayed pages", () => {
+  const directory = mkdtempSync(join(tmpdir(), "immunenet-fix-events-"));
+  const first = openFixStore(join(directory, "first"), true);
+  const second = openFixStore(join(directory, "second"), true);
+  try {
+    const { id } = first.save(fix);
+    first.mutate({ type: "outcome", id, outcome: "helped" });
+    const firstPage = first.pending();
+    second.applyPage(firstPage, "2");
+    assert.equal(second.get(id)?.helpedCount, 1);
+    assert.deepEqual(second.pending(), []);
+    first.mutate({ type: "retire", id, reason: "Incorrect for the current API" });
+    second.applyPage(first.pending(), "3");
+    second.applyPage(firstPage, "2");
+    assert.equal(second.get(id)?.helpedCount, 1);
+    assert.equal(second.cursor(), "3");
+    assert.deepEqual(second.list(), []);
+    assert.deepEqual(second.lexical("request"), []);
+    assert.equal(second.list(true)[0]?.retiredReason, "Incorrect for the current API");
+  } finally {
+    first.close();
+    second.close();
     rmSync(directory, { recursive: true, force: true });
   }
 });

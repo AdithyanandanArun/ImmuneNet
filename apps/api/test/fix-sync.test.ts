@@ -96,7 +96,7 @@ test("fix sync feed uses migrations, scoped tokens, idempotency, and ordering on
   let writer: pg.Client | undefined;
   spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
   execFileSync("docker", [
-    "run", "--rm", "-d", "--network", "bridge", "-p", "127.0.0.1::5432", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
+    "run", "--rm", "-d", "--network", "bridge", "-p", "127.0.0.1::5432", "-e", `POSTGRES_PASSWORD=${passwords.owner}`,
     "-v", `${join(root, "infra/db")}:/migrations:ro`, "-v", `${join(root, "infra/compose/migrate.sh")}:/opt/immunenet-migrate.sh:ro`,
     "--name", name, image,
   ], { stdio: "ignore" });
@@ -106,7 +106,7 @@ test("fix sync feed uses migrations, scoped tokens, idempotency, and ordering on
       try { mappedPort = execFileSync("docker", ["port", name, "5432/tcp"], { encoding: "utf8" }).trim().split(":").at(-1) ?? ""; }
       catch { await delay(250); }
       if (mappedPort) {
-        const logs = execFileSync("docker", ["logs", name], { encoding: "utf8" });
+        const logs = execFileSync("docker", ["logs", name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
         if (!logs.includes("PostgreSQL init process complete; ready for start up.") || !logs.includes("database system is ready to accept connections")) {
           mappedPort = "";
           await delay(250);
@@ -114,7 +114,7 @@ test("fix sync feed uses migrations, scoped tokens, idempotency, and ordering on
       }
     }
     assert.ok(mappedPort, "throwaway Postgres became ready");
-    const ownerUrl = `postgres://postgres@127.0.0.1:${mappedPort}/postgres`;
+    const ownerUrl = `postgres://postgres:${passwords.owner}@127.0.0.1:${mappedPort}/postgres`;
     for (let attempt = 0; attempt < 80 && !owner; attempt++) {
       const candidate = new pg.Client({ connectionString: ownerUrl });
       try { await candidate.connect(); await candidate.query("SELECT 1"); owner = candidate; }

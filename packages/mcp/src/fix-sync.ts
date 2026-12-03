@@ -1,0 +1,98 @@
+import { createHash } from "node:crypto";
+import { digestJson } from "@immunenet/protocol";
+import * as z from "zod/v4";
+import type { FixStore } from "./fix-store.ts";
+
+export const fixText = (max: number) => z.string().trim().min(1).max(max).refine(value => value.isWellFormed() && !value.includes("\u0000"));
+export const fixId = z.string().regex(/^sha256:[a-f0-9]{64}$/);
+export const fixInput = z.strictObject({
+  title: fixText(160),
+  symptom: fixText(1200),
+  context: fixText(600),
+  rootCause: fixText(1200).optional(),
+  resolution: fixText(2400),
+  verification: z.strictObject({ check: fixText(500), outcome: z.literal("passed") }),
+});
+
+const eventBase = { eventId: z.uuid().toLowerCase(), id: fixId };
+const eventSchema = z.discriminatedUnion("type", [
+  z.strictObject({ ...eventBase, type: z.literal("save"), createdAt: z.iso.datetime(), fix: fixInput }),
+  z.strictObject({ ...eventBase, type: z.literal("outcome"), outcome: z.enum(["helped", "failed"]) }),
+  z.strictObject({ ...eventBase, type: z.literal("retire"), reason: fixText(500) }),
+]);
+const cursorSchema = z.string().regex(/^(0|[1-9][0-9]{0,18})$/);
+const ackSchema = z.strictObject({ eventId: z.uuid(), sequence: cursorSchema, duplicate: z.boolean() });
+const pageSchema = z.strictObject({
+  items: z.array(eventSchema).max(100),
+  nextCursor: cursorSchema,
+  hasMore: z.boolean(),
+});
+
+export function configureFixSync(env: NodeJS.ProcessEnv = process.env) {
+  const base = env.IMMUNENET_API_URL?.trim();
+  const token = env.IMMUNENET_API_TOKEN?.trim();
+  if (!base && !token) return undefined;
+  if (!base || !token) throw new Error("Both IMMUNENET_API_URL and IMMUNENET_API_TOKEN are required");
+  const endpoint = new URL("/api/v1/fixes", base);
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
+  const suppliedUrl = new URL(base);
+  if (suppliedUrl.username || suppliedUrl.password || (endpoint.protocol !== "https:" && !(loopback && endpoint.protocol === "http:"))) {
+    throw new Error("Fix sync requires HTTPS or loopback HTTP, with the token supplied separately");
+  }
+  const namespace = createHash("sha256").update(endpoint.href).update("\0").update(token).digest("hex").slice(0, 32);
+  return { endpoint, token, namespace };
+}
+
+export function connectFixSync(config: NonNullable<ReturnType<typeof configureFixSync>>, store: FixStore) {
+  const closing = new AbortController();
+  let queue = Promise.resolve(true);
+
+  async function exchange() {
+    const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(3000)]);
+    const headers = { authorization: `Bearer ${config.token}` };
+    // shortcut: sync at interaction boundaries in bounded batches, add a background scheduler if large queues need faster convergence.
+    let pushedAll = true;
+    for (const event of store.pending()) {
+      const response = await fetch(config.endpoint, {
+        method: "POST", signal, redirect: "error",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(event),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        pushedAll = false;
+        break;
+      }
+      const ack = ackSchema.parse(await response.json());
+      if (ack.eventId !== event.eventId) return false;
+      store.acknowledge(event.eventId);
+    }
+
+    let cursor = store.cursor();
+    const url = new URL(config.endpoint);
+    for (let i = 0; i < 10; i++) {
+      url.searchParams.set("since", cursor);
+      const response = await fetch(url, { headers, signal, redirect: "error" });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return false;
+      }
+      const page = pageSchema.parse(await response.json());
+      if ((page.items.length || page.hasMore) ? BigInt(page.nextCursor) <= BigInt(cursor) : page.nextCursor !== cursor) return false;
+      if (page.items.some(event => event.type === "save" && digestJson(event.fix) !== event.id)) return false;
+      // Another MCP process may already have applied a later page to this database.
+      store.applyPage(page.items, page.nextCursor);
+      cursor = store.cursor();
+      if (!page.hasMore) return pushedAll && store.pending().length === 0;
+    }
+    return false;
+  }
+
+  return {
+    refresh() {
+      queue = queue.then(() => closing.signal.aborted ? false : exchange()).catch(() => false);
+      return queue;
+    },
+    close() { closing.abort(); },
+  };
+}

@@ -18,7 +18,8 @@ test("client discovers and inspects the queued cancellation vaccine through stdi
   try {
     const listed = await client.listTools();
     assert.deepEqual(listed.tools.map(({ name }) => name).sort(), [
-      "discover_vaccines", "inspect_vaccine", "read_check_evidence", "run_approved_checks", "save_fix", "search_fixes",
+      "discover_vaccines", "inspect_vaccine", "list_fixes", "read_check_evidence", "report_fix_outcome",
+      "retire_fix", "run_approved_checks", "save_fix", "search_fixes",
     ]);
     const discovery = await client.callTool({ name: "discover_vaccines", arguments: { task: "Queue rejects aborted tasks" } });
     const { suggestions } = discovery.structuredContent as { suggestions: { digest: string; review: string }[] };
@@ -41,7 +42,7 @@ test("the installed-command entry point saves across sessions and distinguishes 
     const client = new Client({ name: "immunenet-fix-memory-test", version: "1.0.0" });
     await client.connect(new StdioClientTransport({
       command: process.execPath, args: [executable, "mcp"],
-      env: { IMMUNENET_FIX_DB: join(directory, "fixes.sqlite3"), SIE_BASE_URL: "", SIE_API_KEY: "" },
+      env: { IMMUNENET_FIX_DB: join(directory, "fixes.sqlite3"), SIE_BASE_URL: "", SIE_API_KEY: "", IMMUNENET_API_URL: "", IMMUNENET_API_TOKEN: "" },
     }));
     return client;
   }
@@ -75,6 +76,22 @@ test("the installed-command entry point saves across sessions and distinguishes 
       const unavailable = await second.callTool({ name: "search_fixes", arguments: { symptom: fix.symptom } });
       assert.equal(unavailable.isError, true);
       assert.deepEqual(unavailable.structuredContent, { status: "SEARCH_UNAVAILABLE", code: "SIE_CONFIGURATION_REQUIRED" });
+      const outcomeId = "0192aa00-1bee-4308-97ca-e87655003581";
+      const report = { name: "report_fix_outcome", arguments: { id, outcome: "helped", outcomeId } };
+      assert.equal(((await second.callTool(report)).structuredContent as { status: string }).status, "RECORDED");
+      assert.equal(((await second.callTool(report)).structuredContent as { status: string }).status, "ALREADY_RECORDED");
+      const retired = await second.callTool({ name: "retire_fix", arguments: { id, reason: "Outdated cache behavior" } });
+      assert.equal((retired.structuredContent as { status: string }).status, "RETIRED");
+      const after = await second.callTool({ name: "search_fixes", arguments: { symptom: fix.symptom } });
+      assert.equal((after.structuredContent as { status: string }).status, "NO_MATCH");
+      const listed = await second.callTool({ name: "list_fixes", arguments: { includeRetired: true } });
+      const { fixes } = listed.structuredContent as { fixes: { createdAt: string }[] };
+      assert.equal(fixes.length, 1);
+      assert.ok(Number.isFinite(Date.parse(fixes[0]!.createdAt)));
+      assert.deepEqual(fixes, [{
+        ...fix, id, createdAt: fixes[0]!.createdAt,
+        helpedCount: 1, retiredReason: "Outdated cache behavior",
+      }]);
     } finally {
       await second.close();
     }

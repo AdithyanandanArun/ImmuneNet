@@ -2,28 +2,41 @@
 
 ## Remember and reuse bug fixes
 
-From the workspace, run `npm run pack:cli` and install the resulting tarball with `npm install -g ./dist/immunenet-cli-0.1.0.tgz`. Configure your MCP client to launch the installed `immunenet` executable over stdio with the argument `mcp`. Use the full executable path if your client doesn't inherit your shell's `PATH`.
+From the workspace, package and install the CLI.
 
-For example, this server config uses a local SIE server with MiniLM deployed.
-
-```json
-{
-  "command": "immunenet",
-  "args": ["mcp"],
-  "env": {
-    "SIE_BASE_URL": "http://127.0.0.1:18080",
-    "SIE_EMBED_MODEL": "sentence-transformers/all-MiniLM-L6-v2"
-  }
-}
+```sh
+npm run pack:cli
+npm install -g ./dist/immunenet-cli-0.1.0.tgz
+immunenet init --mcp --repo /path/to/project
 ```
 
-Set `SIE_API_KEY` in the client environment when your SIE provider requires it. Fixes are saved to `~/.immunenet/fixes.sqlite3`. Set `IMMUNENET_FIX_DB` to an absolute local path to choose a separate library or let multiple sessions use the same one. Search sends the symptom and relevant context to SIE for embedding. The saved resolution and test report stay in the local database.
+Setup registers the installed `immunenet mcp` command and adds project debugging guidance for Claude Code, Codex, and Cursor. Use `--client claude`, `--client codex`, or `--client cursor` to configure one client. Reload the project, trust its configuration in your client, and make sure the client can find the executable on its `PATH`.
 
-The MCP server sends debugging instructions to the client. For clients that need explicit workspace instructions, add this workflow to the agent's instructions.
+Set `SIE_BASE_URL` and `SIE_EMBED_MODEL` in your client's environment. For example, use `http://127.0.0.1:18080` and `sentence-transformers/all-MiniLM-L6-v2` with a local SIE deployment. Supply `SIE_API_KEY` through the environment if your provider requires it.
 
-> Before fixing an ordinary functional bug, call `search_fixes` with its symptom and context. Compare any candidate to the bug, adapt the resolution if applicable, and run the local regression test. When a new or materially different resolution passes, call `save_fix` with the symptom, context, resolution, and passing check. Use short summaries and omit secrets and raw logs.
+| Setting | Purpose |
+| --- | --- |
+| `IMMUNENET_FIX_DB` | Base SQLite path. Defaults to `~/.immunenet/fixes.sqlite3`. |
+| `IMMUNENET_MIN_SIMILARITY` | Dense cosine cutoff, from 0 to 1. Defaults to 0.50, based on a small MiniLM pilot. |
+| `SIE_RERANK_MODEL` | Optional SIE cross-encoder for reranking the hybrid shortlist. |
+| `IMMUNENET_MIN_RERANK_SCORE` | Minimum raw reranker score. Defaults to 0.5. Tune it for your model's score scale. |
 
-`search_fixes` returns up to three candidates, `NO_MATCH`, or `SEARCH_UNAVAILABLE`. Similarity is evidence for review. The initial cutoff was calibrated with MiniLM and a small set of queries. `save_fix` expects `title`, `symptom`, `context`, `resolution`, and `verification` with `check` and `outcome: "passed"`. The server labels the verification as agent-reported. An exact retry returns the original fix ID.
+Search combines SQLite full-text and SIE dense ranking. It embeds only the query after document vectors are cached for the configured model. A change of provider or model repopulates the cache on demand. Ranking sends summaries of symptoms, context, and root causes to SIE.
+
+- `search_fixes` returns up to three candidates, `NO_MATCH`, or `SEARCH_UNAVAILABLE`. Compare symptoms and root causes and verify the fix in your repository.
+- `save_fix` accepts the title, symptom, context, optional root cause, resolution, and a passing check. Exact retries return the same ID. A near duplicate returns `SIMILAR_EXISTS`. Supply `supersedesId` to save a materially different resolution to that same failure. During an inference outage, the fix is saved with `semanticDedupe: "UNAVAILABLE"`.
+- `report_fix_outcome` records `helped` or `failed` after a local check. A retry can reuse the same `outcomeId` UUID. Feedback informs ranking and remains agent-reported.
+- `list_fixes` lists recent records, with optional retired entries. Use `retire_fix` with an ID and reason to remove an outdated fix from recommendations.
+
+Keep summaries reusable and omit secrets, raw logs, file paths, and unrelated work.
+
+### Optional team sync
+
+Enable `IMMUNENET_FIX_SYNC=1` on the API with migration `006_fix_sync.sql` applied and the writable API database role. The API uses the existing token table. Provision a token for a team member with `fixes:read` and `fixes:write` scopes, and keep the token in the client's environment.
+
+Set `IMMUNENET_API_URL` to the server origin and `IMMUNENET_API_TOKEN` to that token. The client pushes queued changes and pulls team changes when it searches, lists, or records a fix. The authenticated feed carries fix summaries, feedback, and retirement events. SQLite handles retrieval and keeps a durable queue during an outage. Each API origin and token uses a separate SQLite file to isolate cached team records. Existing local-only libraries are separate. If you rotate a token, flush pending changes with the old token first if it is still valid.
+
+The API requires HTTPS outside loopback. It stores summaries as org-scoped PostgreSQL events. Vectors remain in each client's model-specific cache.
 
 ## Optional regression checks
 
