@@ -72,12 +72,23 @@ test("excludes secret-bearing content and validates bounds", () => {
     git("config", "user.email", "indexer@example.test");
     git("config", "user.name", "Indexer Test");
     writeFileSync(path.join(repo, "source.js"), "const API_TOKEN = 'abc123456789';\n");
+    writeFileSync(path.join(repo, "env-snippet.txt"), "API_TOKEN=abc123456789\n");
+    writeFileSync(
+      path.join(repo, "queue.ts"),
+      "export class Queue {\n  private whenEmptyDeferred: Promise<void> | null = null;\n  add(task: () => void) { return task; }\n}\n",
+    );
+    writeFileSync(
+      path.join(repo, "helper.ts"),
+      "export function makeFetcher(fn: () => string) {\n  const fetcherWithToken = fn();\n  return fetcherWithToken;\n}\n",
+    );
     git("add", "-A");
     git("commit", "-qm", "secret fixture");
     const revision = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     const snapshot = indexRepository({ repoPath: repo, revision });
-    assert.equal(snapshot.chunks.length, 0);
-    assert.equal(snapshot.coverage.excludedByReason.secretContent, 1);
+    assert.equal(snapshot.coverage.excludedByReason.secretContent, 2);
+    assert(snapshot.chunks.some((chunk) => chunk.path === "queue.ts" && chunk.symbol === "Queue"));
+    assert(snapshot.chunks.some((chunk) => chunk.path === "helper.ts" && chunk.symbol === "makeFetcher"));
+    assert(!snapshot.chunks.some((chunk) => chunk.path === "source.js" || chunk.path === "env-snippet.txt"));
     assert.throws(() => indexRepository({ repoPath: repo, revision, maxFileBytes: 0 }), RangeError);
   } finally {
     rmSync(repo, { recursive: true, force: true });

@@ -70,7 +70,8 @@ const secretContent = [
   /\bAKIA[0-9A-Z]{16}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
   /\bAIza[0-9A-Za-z_-]{30,}\b/,
-  /^\s*(?:(?:export\s+)?(?:const|let|var)\s+)?[A-Z0-9_]*(?:API|ACCESS|AUTH|PRIVATE|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*(?:\s*[:=]\s*|\s+)["']?(?!\$\{|<REDACTED>|\*{3})\S{8,}/im,
+  /^\s*(?:(?:export\s+)?(?:const|let|var)\s+)?[A-Z0-9_]*(?:API|ACCESS|AUTH|PRIVATE_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*\s*[:=]\s*["'`](?!\$\{|<REDACTED>|\*{3})[^"'`\s]{8,}["'`]/im,
+  /^\s*[A-Z0-9_]*(?:API|ACCESS|AUTH|PRIVATE_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*\s*=\s*(?!\$\{|<REDACTED>|\*{3})[A-Za-z0-9_./+-]{12,}\s*$/m,
 ];
 
 export function indexRepository(options: IndexRepositoryOptions): RepositorySnapshot {
