@@ -175,7 +175,7 @@ type Fixture = {
   api: FakeApi;
   path: string;
   open(sync?: boolean): FixStore;
-  connect(store: FixStore): Sync;
+  connect(store: FixStore, options?: { requestTimeoutMs?: number; exchangeTimeoutMs?: number }): Sync;
 };
 
 async function withFixture(run: (fixture: Fixture) => Promise<void>, options?: { delayMs?: number }) {
@@ -194,8 +194,8 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, options?: {
       stores.push(store);
       return store;
     },
-    connect(store) {
-      const sync = connectFixSync(config, store);
+    connect(store, syncOptions) {
+      const sync = connectFixSync(config, store, syncOptions);
       syncs.push(sync);
       return sync;
     },
@@ -376,6 +376,29 @@ test("a server that never answers is abandoned at the exchange deadline", { time
   assert.equal(await connect(store).refresh(), false);
   const elapsed = performance.now() - started;
   assert.ok(elapsed >= 2900 && elapsed < 10_000, `deadline elapsed after ${elapsed}ms`);
+  assert.equal(store.pending().length, 1);
+}));
+
+test("multiple moderately slow requests can exceed the per-request timeout in total", () => withFixture(async ({ api, open, connect }) => {
+  const store = open();
+  store.save(variant(0));
+  store.save(variant(1));
+  store.save(variant(2));
+  const sync = connect(store, { requestTimeoutMs: 120, exchangeTimeoutMs: 2000 });
+  assert.equal(await sync.refresh(), true);
+  assert.equal(store.pending().length, 0);
+  assert.equal(api.feed.length, 3);
+  assert.equal(api.requests.length, 4);
+}, { delayMs: 75 }));
+
+test("a single request exceeding its timeout aborts cleanly", { timeout: 5_000 }, () => withFixture(async ({ api, open, connect }) => {
+  const store = open();
+  store.save(fix);
+  api.script("POST", { hang: true });
+  const started = performance.now();
+  assert.equal(await connect(store, { requestTimeoutMs: 120, exchangeTimeoutMs: 2000 }).refresh(), false);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed >= 100 && elapsed < 1000, `request deadline elapsed after ${elapsed}ms`);
   assert.equal(store.pending().length, 1);
 }));
 

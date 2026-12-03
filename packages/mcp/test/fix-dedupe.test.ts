@@ -158,6 +158,12 @@ test("compareKnownResolutions marks deadline/abort/stale/invalidation/backoff/re
     ["retry after", "Track each in-flight refresh in a per-key map, retry after a brief delay, and remove it in finally."],
     ["throttle", "Track each in-flight refresh in a per-key map, throttle consecutive refreshes, and remove it in finally."],
     ["rate limits", "Track each in-flight refresh in a per-key map with per-key rate limiting and remove it in finally."],
+    ["jitter", "Track each in-flight refresh in a per-key map with exponential backoff and jitter, then remove it in finally."],
+    ["idempotency key", "Track each in-flight refresh in a per-key map with an idempotency key and remove it in finally."],
+    ["transaction isolation", "Track each in-flight refresh in a per-key map under transaction isolation and remove it in finally."],
+    ["advisory lock", "Track each in-flight refresh in a per-key map under an advisory lock and remove it in finally."],
+    ["bounded LRU", "Track each in-flight refresh in a per-key bounded LRU map and remove it in finally."],
+    ["TTL eviction", "Track each in-flight refresh in a per-key map with TTL eviction and remove it in finally."],
   ];
 
   for (const [label, resolution] of safeguardResolutions) {

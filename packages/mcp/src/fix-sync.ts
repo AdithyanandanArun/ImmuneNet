@@ -58,18 +58,25 @@ export function configureFixSync(env: NodeJS.ProcessEnv = process.env) {
   return { endpoint, token, namespace };
 }
 
-export function connectFixSync(config: NonNullable<ReturnType<typeof configureFixSync>>, store: FixStore) {
+export function connectFixSync(
+  config: NonNullable<ReturnType<typeof configureFixSync>>,
+  store: FixStore,
+  options: { requestTimeoutMs?: number; exchangeTimeoutMs?: number } = {},
+) {
   const closing = new AbortController();
   let queue = Promise.resolve(true);
+  const requestTimeoutMs = options.requestTimeoutMs ?? 3000;
+  const exchangeTimeoutMs = options.exchangeTimeoutMs ?? 30_000;
 
   async function exchange() {
-    const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(3000)]);
+    const exchangeSignal = AbortSignal.any([closing.signal, AbortSignal.timeout(exchangeTimeoutMs)]);
+    const requestSignal = () => AbortSignal.any([exchangeSignal, AbortSignal.timeout(requestTimeoutMs)]);
     const headers = { authorization: `Bearer ${config.token}` };
     // shortcut: sync at interaction boundaries in bounded batches, add a background scheduler if large queues need faster convergence.
     let pushedAll = true;
     for (const event of store.pending()) {
       const response = await fetch(config.endpoint, {
-        method: "POST", signal, redirect: "error",
+        method: "POST", signal: requestSignal(), redirect: "error",
         headers: { ...headers, "content-type": "application/json" },
         body: JSON.stringify(event),
       });
@@ -91,7 +98,7 @@ export function connectFixSync(config: NonNullable<ReturnType<typeof configureFi
     const url = new URL(config.endpoint);
     for (let i = 0; i < 10; i++) {
       url.searchParams.set("since", cursor);
-      const response = await fetch(url, { headers, signal, redirect: "error" });
+      const response = await fetch(url, { headers, signal: requestSignal(), redirect: "error" });
       if (!response.ok) {
         await response.body?.cancel();
         return false;
