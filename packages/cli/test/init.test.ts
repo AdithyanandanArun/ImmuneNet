@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
@@ -239,5 +239,167 @@ test("init --mcp rejects invalid combinations, clients, and missing repositories
     const missing = cli("init", "--mcp", "--repo", join(directory, "absent"));
     assert.equal(missing.status, 3);
     assert.equal(missing.stdout, "");
+  });
+});
+
+const settingsPath = ".claude/settings.json";
+const postToolUseEntry = (command: string) => ({ matcher: "Bash", hooks: [{ type: "command", command }] });
+
+async function readSettings(directory: string) {
+  return JSON.parse(await readFile(join(directory, settingsPath), "utf8")) as {
+    hooks: Record<string, { matcher?: string; hooks: { command: string }[] }[]>;
+  } & Record<string, unknown>;
+}
+
+function runHook(command: string, input: string) {
+  const path = `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}`;
+  return spawnSync("sh", ["-c", command], { input, encoding: "utf8", env: { ...process.env, PATH: path } });
+}
+
+test("init --mcp --hooks creates Claude Code hooks and is idempotent", async () => {
+  await withRepository(async (directory) => {
+    const first = cli("init", "--mcp", "--repo", directory, "--client", "claude", "--hooks");
+    assert.equal(first.status, 0, first.stderr);
+    assert.deepEqual(JSON.parse(first.stdout).files.map((file: { status: string }) => file.status), ["created", "created", "created"]);
+
+    const settings = await readSettings(directory);
+    assert.deepEqual(Object.keys(settings.hooks), ["PostToolUse", "UserPromptSubmit"]);
+    assert.equal(settings.hooks.PostToolUse?.[0]?.matcher, "Bash");
+    const postCommand = settings.hooks.PostToolUse![0]!.hooks[0]!.command;
+    const promptCommand = settings.hooks.UserPromptSubmit![0]!.hooks[0]!.command;
+    assert.match(postCommand, /immunenet:fix-memory/);
+    assert.match(postCommand, /search_fixes/);
+    assert.match(promptCommand, /search_fixes/);
+
+    const before = await readFile(join(directory, settingsPath), "utf8");
+    const second = cli("init", "--mcp", "--repo", directory, "--client", "claude", "--hooks");
+    assert.equal(second.status, 0, second.stderr);
+    assert.deepEqual(JSON.parse(second.stdout).files.map((file: { status: string }) => file.status), ["unchanged", "unchanged", "unchanged"]);
+    assert.equal(await readFile(join(directory, settingsPath), "utf8"), before);
+  });
+});
+
+test("init --mcp without --hooks never writes .claude/settings.json", async () => {
+  await withRepository(async (directory) => {
+    assert.equal(cli("init", "--mcp", "--repo", directory, "--client", "claude").status, 0);
+    assert.equal(existsSync(join(directory, settingsPath)), false);
+  });
+});
+
+test("init --mcp --hooks preserves unrelated settings and existing hooks", async () => {
+  await withRepository(async (directory) => {
+    await mkdir(join(directory, ".claude"), { recursive: true });
+    const original = {
+      permissions: { allow: ["Bash(npm test)"] },
+      model: "opus",
+      hooks: {
+        PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo guard" }] }],
+        PostToolUse: [{ matcher: "Edit", hooks: [{ type: "command", command: "echo edited" }] }],
+      },
+    };
+    await writeFile(join(directory, settingsPath), `${JSON.stringify(original, null, 2)}\n`);
+
+    const result = cli("init", "--mcp", "--repo", directory, "--client", "claude", "--hooks");
+    assert.equal(result.status, 0, result.stderr);
+    const statuses = Object.fromEntries(JSON.parse(result.stdout).files.map((file: { path: string; status: string }) =>
+      [file.path.slice(directory.length + 1), file.status]));
+    assert.equal(statuses[settingsPath], "updated");
+
+    const merged = await readSettings(directory);
+    assert.deepEqual(merged.permissions, original.permissions);
+    assert.equal(merged.model, "opus");
+    assert.deepEqual(merged.hooks.PreToolUse, original.hooks.PreToolUse);
+    assert.equal(merged.hooks.PostToolUse?.length, 2);
+    assert.deepEqual(merged.hooks.PostToolUse?.[0], original.hooks.PostToolUse[0]);
+    assert.deepEqual(merged.hooks.PostToolUse?.[1], postToolUseEntry(merged.hooks.PostToolUse![1]!.hooks[0]!.command));
+    assert.equal(merged.hooks.UserPromptSubmit?.length, 1);
+
+    const before = await readFile(join(directory, settingsPath), "utf8");
+    assert.equal(cli("init", "--mcp", "--repo", directory, "--client", "claude", "--hooks").status, 0);
+    assert.equal(await readFile(join(directory, settingsPath), "utf8"), before);
+  });
+});
+
+test("init --mcp --hooks leaves settings byte-for-byte unchanged on conflicts and still updates other files", async () => {
+  await withRepository(async (directory) => {
+    await mkdir(join(directory, ".claude"), { recursive: true });
+    const customHook = `${JSON.stringify({
+      hooks: { PostToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "node -e '/* immunenet:fix-memory */ process.exit(1)'" }] }] },
+    }, null, 2)}\n`;
+    await writeFile(join(directory, settingsPath), customHook);
+
+    const result = cli("init", "--mcp", "--repo", directory, "--client", "claude", "--hooks");
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /conflict/);
+    const files = JSON.parse(result.stdout).files as { path: string; status: string; reason?: string }[];
+    const settings = files.find((file) => file.path.endsWith(settingsPath));
+    assert.equal(settings?.status, "conflict");
+    assert.match(settings?.reason ?? "", /hooks\.PostToolUse already has an ImmuneNet hook/);
+    assert.equal(files.find((file) => file.path.endsWith(".mcp.json"))?.status, "created");
+    assert.equal(await readFile(join(directory, settingsPath), "utf8"), customHook);
+  });
+});
+
+test("init --mcp --hooks treats invalid or structurally unexpected settings as conflicts", async () => {
+  await withRepository(async (directory) => {
+    await mkdir(join(directory, ".claude"), { recursive: true });
+    const cases = ['{"hooks": ', '{"hooks": {"PostToolUse": {"matcher": "Bash"}}}', '{"hooks": []}'];
+    for (const content of cases) {
+      await writeFile(join(directory, settingsPath), content);
+      const result = cli("init", "--mcp", "--repo", directory, "--client", "claude", "--hooks");
+      assert.equal(result.status, 2, `${content}: ${result.stderr}`);
+      const settings = (JSON.parse(result.stdout).files as { path: string; status: string }[])
+        .find((file) => file.path.endsWith(settingsPath));
+      assert.equal(settings?.status, "conflict", content);
+      assert.equal(await readFile(join(directory, settingsPath), "utf8"), content);
+    }
+  });
+});
+
+test("init --hooks requires --mcp and a Claude-compatible client, and writes nothing on rejection", async () => {
+  await withRepository(async (directory) => {
+    const withoutMcp = cli("init", "--repo", directory, "--hooks");
+    assert.equal(withoutMcp.status, 3);
+    assert.equal(withoutMcp.stdout, "");
+    assert.equal(existsSync(join(directory, "immunenet.lock.json")), false);
+
+    const codexOnly = cli("init", "--mcp", "--repo", directory, "--client", "codex", "--hooks");
+    assert.equal(codexOnly.status, 3);
+    assert.equal(codexOnly.stdout, "");
+    assert.match(codexOnly.stderr, /--hooks requires --client claude or all/);
+    assert.equal(existsSync(join(directory, "AGENTS.md")), false);
+    assert.equal(existsSync(join(directory, settingsPath)), false);
+  });
+});
+
+test("generated hooks nudge only for relevant events and never block or fail", async () => {
+  await withRepository(async (directory) => {
+    assert.equal(cli("init", "--mcp", "--repo", directory, "--client", "claude", "--hooks").status, 0);
+    const settings = await readSettings(directory);
+    const postCommand = settings.hooks.PostToolUse![0]!.hooks[0]!.command;
+    const promptCommand = settings.hooks.UserPromptSubmit![0]!.hooks[0]!.command;
+
+    const testRun = runHook(postCommand, JSON.stringify({ tool_input: { command: "node --test packages/cli/test/init.test.ts" } }));
+    assert.equal(testRun.status, 0, testRun.stderr);
+    const nudge = JSON.parse(testRun.stdout);
+    assert.equal(nudge.hookSpecificOutput.hookEventName, "PostToolUse");
+    assert.match(nudge.hookSpecificOutput.additionalContext, /search_fixes/);
+    assert.match(nudge.hookSpecificOutput.additionalContext, /report_fix_outcome/);
+
+    const listing = runHook(postCommand, JSON.stringify({ tool_input: { command: "ls -la" } }));
+    assert.equal(listing.status, 0, listing.stderr);
+    assert.equal(listing.stdout, "");
+
+    const malformed = runHook(postCommand, "not json");
+    assert.equal(malformed.status, 0, malformed.stderr);
+    assert.equal(malformed.stdout, "");
+
+    const failing = runHook(promptCommand, JSON.stringify({ prompt: "the login test is failing with a 500" }));
+    assert.equal(failing.status, 0, failing.stderr);
+    assert.equal(JSON.parse(failing.stdout).hookSpecificOutput.hookEventName, "UserPromptSubmit");
+
+    const unrelated = runHook(promptCommand, JSON.stringify({ prompt: "add a dark theme to the settings page" }));
+    assert.equal(unrelated.status, 0, unrelated.stderr);
+    assert.equal(unrelated.stdout, "");
   });
 });

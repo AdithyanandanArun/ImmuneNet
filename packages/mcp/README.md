@@ -12,6 +12,15 @@ immunenet init --mcp --repo /path/to/project
 
 Setup registers the installed `immunenet mcp` command and adds project debugging guidance for Claude Code, Codex, and Cursor. Use `--client claude`, `--client codex`, or `--client cursor` to configure one client. Reload the project, trust its configuration in your client, and make sure the client can find the executable on its `PATH`.
 
+Add `--hooks` with `--client claude` or the default `all` to also add optional Claude Code hooks to `.claude/settings.json`. A `PostToolUse` hook for `Bash` nudges the agent to call `search_fixes` after a test or check command, and to report or save a fix after it passes. A `UserPromptSubmit` hook nudges the same behavior when a prompt describes a bug or failure. The hooks only add context and never block a command. Existing settings and hooks are preserved. If an ImmuneNet hook with different settings already exists, init reports a conflict and leaves the file unchanged.
+
+```sh
+immunenet init --mcp --client claude --hooks --repo /path/to/project
+immunenet doctor --mcp --repo /path/to/project [--json]
+```
+
+`doctor --mcp` checks the agent files in the repository, the fix database, SIE reachability, and team sync. Each check reports `ok`, `warn`, or `fail`. The command exits 1 only when a check fails. A missing fix database is reported as not initialized. SIE and API probes time out after 2 seconds, and the API token is never printed.
+
 Set `SIE_BASE_URL` and `SIE_EMBED_MODEL` in your client's environment. For example, use `http://127.0.0.1:18080` and `sentence-transformers/all-MiniLM-L6-v2` with a local SIE deployment. Supply `SIE_API_KEY` through the environment if your provider requires it.
 
 | Setting | Purpose |

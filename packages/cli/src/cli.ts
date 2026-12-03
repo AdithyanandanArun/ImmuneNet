@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { checkRepository, compileQueueBinding, matchVaccineToRepository, planProtection, planQueueBinding,
   qualifyManifest, RegistrySyncError } from "@immunenet/engine";
@@ -10,7 +14,7 @@ import { createInferenceClient, inspectEnvironment, loadInferenceConfig, Provide
 import { draftFromManifest, extractSourceClaims, importDraft, importSource, SourceUnavailableError } from "@immunenet/ingest";
 import { startMcpServer } from "@immunenet/mcp";
 import { digestJson, parseManifest } from "@immunenet/protocol";
-import { initMcpOnboarding, parseMcpClient } from "./init-mcp.ts";
+import { initMcpOnboarding, inspectAgentConfig, parseMcpClient } from "./init-mcp.ts";
 import { syncLocalRegistry } from "./registry.ts";
 import { evolvePlan, initLock, replayEvidence, verifyRepairPlan } from "./workflows.ts";
 
@@ -20,7 +24,9 @@ const help = `Usage: immunenet <command> [options]
   init [--repo <path>] [--force]              Create an empty immunenet.lock.json
   init --mcp [--repo <path>]                  Add fix memory MCP config and agent guidance
        [--client claude|codex|cursor|all]
+       [--hooks]                              Also add Claude Code hooks to .claude/settings.json
   doctor [--json]                             Check local tools and SIE configuration
+  doctor --mcp [--repo <path>] [--json]       Check fix memory agent files, store, SIE, and team sync
   validate <manifest.json> [--json]            Validate a vaccine and print its digest
   import <github-url> [--extract] [--draft]    Read public source evidence or propose a draft as JSON
   import <manifest.json> --draft              Import a local manifest as an unqualified draft
@@ -45,6 +51,209 @@ function toolAvailable(command: string, args: string[]): boolean {
   return result.status === 0;
 }
 
+type Level = "ok" | "warn" | "fail";
+interface McpCheck {
+  id: string;
+  status: Level;
+  message: string;
+  details?: Record<string, string | number>;
+}
+interface McpReport {
+  status: Level;
+  exitCode: 0 | 1;
+  repo: string;
+  checks: McpCheck[];
+}
+type SyncState =
+  | { state: "unset" }
+  | { state: "invalid"; message: string }
+  | { state: "ready"; endpoint: URL; token: string; namespace: string };
+
+const MCP_PROBE_TIMEOUT_MS = 2_000;
+
+// Mirrors configureFixSync in packages/mcp/src/fix-sync.ts, which is not reachable from this package's exports.
+// The namespace must match it, because it names the team-scoped fix database. The CLI test checks that parity.
+// Errors here are fixed messages: the token and URL are never interpolated into output.
+function fixSyncState(env: NodeJS.ProcessEnv): SyncState {
+  const base = env.IMMUNENET_API_URL?.trim();
+  const token = env.IMMUNENET_API_TOKEN?.trim();
+  if (!base && !token) return { state: "unset" };
+  if (!base || !token) return { state: "invalid", message: "Both IMMUNENET_API_URL and IMMUNENET_API_TOKEN are required" };
+  let endpoint: URL;
+  try {
+    endpoint = new URL("/api/v1/fixes", base);
+  } catch {
+    return { state: "invalid", message: "IMMUNENET_API_URL must be an absolute URL" };
+  }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
+  const supplied = new URL(base);
+  if (supplied.username || supplied.password || (endpoint.protocol !== "https:" && !(loopback && endpoint.protocol === "http:"))) {
+    return { state: "invalid", message: "Fix sync requires HTTPS or loopback HTTP, with the token supplied separately" };
+  }
+  const namespace = createHash("sha256").update(endpoint.href).update("\0").update(token).digest("hex").slice(0, 32);
+  return { state: "ready", endpoint, token, namespace };
+}
+
+async function probe(url: URL, headers: Record<string, string>): Promise<{ response: Response } | { error: string }> {
+  try {
+    return { response: await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(MCP_PROBE_TIMEOUT_MS) }) };
+  } catch (error) {
+    return { error: error instanceof Error && error.name === "TimeoutError" ? "timed out" : "unreachable" };
+  }
+}
+
+function inspectFixDatabase(path: string, teamScoped: boolean): McpCheck {
+  if (!existsSync(path)) {
+    return { id: "fix-db", status: "ok", message: "not initialized yet; the database is created on first use" };
+  }
+  const scope = teamScoped ? "team-scoped" : "local";
+  let handle: DatabaseSync;
+  try {
+    handle = new DatabaseSync(path, { readOnly: true });
+  } catch {
+    return { id: "fix-db", status: "fail", message: `${scope} fix database cannot be opened` };
+  }
+  try {
+    const initialized = handle.prepare("SELECT 1 AS n FROM sqlite_master WHERE type = 'table' AND name = 'fixes'").get();
+    if (!initialized) return { id: "fix-db", status: "ok", message: "not initialized yet; the file has no ImmuneNet schema" };
+    const count = (sql: string) => Number(handle.prepare(sql).get()?.n ?? 0);
+    const active = count("SELECT count(*) AS n FROM fixes f LEFT JOIN fix_state s ON s.fix_id = f.id WHERE s.retired_reason IS NULL");
+    const pending = count("SELECT count(*) AS n FROM fix_events WHERE outbox IS NOT NULL");
+    const quarantined = count("SELECT count(*) AS n FROM fix_sync_rejections");
+    const details = { scope, active, pending, quarantined };
+    if (!pending && !quarantined) {
+      return { id: "fix-db", status: "ok", message: `${active} active fix(es); no pending or rejected sync events`, details };
+    }
+    const notes = [];
+    if (pending) {
+      notes.push(`${pending} outgoing sync event(s) pending${teamScoped ? ", delivered on the next search or list" : ", which needs IMMUNENET_API_URL and IMMUNENET_API_TOKEN to deliver"}`);
+    }
+    if (quarantined) notes.push(`${quarantined} sync event(s) rejected by the API and quarantined locally; list_fixes shows their codes`);
+    return { id: "fix-db", status: "warn", message: `${active} active fix(es); ${notes.join("; ")}`, details };
+  } catch {
+    return { id: "fix-db", status: "fail", message: `${scope} fix database is not a readable ImmuneNet store` };
+  } finally {
+    handle.close();
+  }
+}
+
+async function checkSie(env: NodeJS.ProcessEnv): Promise<McpCheck> {
+  const id = "sie";
+  const embed = env.SIE_EMBED_MODEL?.trim();
+  const rerank = env.SIE_RERANK_MODEL?.trim() || "not set";
+  const apiKey = env.SIE_API_KEY?.trim();
+  const base = env.SIE_BASE_URL?.trim();
+  if (!base) {
+    if (apiKey) {
+      return { id, status: "ok", message: "SIE serverless key is set; endpoint not probed (set SIE_BASE_URL to probe a local server)", details: { rerank } };
+    }
+    return {
+      id, status: "warn",
+      message: "SIE is not configured; search_fixes returns SEARCH_UNAVAILABLE because it has no lexical-only fallback. save_fix still stores locally.",
+    };
+  }
+  if (!embed) return { id, status: "fail", message: "SIE_EMBED_MODEL is not set; search_fixes cannot embed queries" };
+  let target: URL;
+  try {
+    target = new URL(base);
+  } catch {
+    return { id, status: "fail", message: "SIE_BASE_URL must be an absolute http(s) URL" };
+  }
+  if (target.username || target.password) return { id, status: "fail", message: "SIE_BASE_URL must not embed credentials; use SIE_API_KEY" };
+  if (target.protocol !== "http:" && target.protocol !== "https:") return { id, status: "fail", message: "SIE_BASE_URL must use http or https" };
+  // Same route the inference client uses to verify a configured model: GET /v1/models/{id}.
+  const modelPath = embed.split("/").map(encodeURIComponent).join("/");
+  const url = new URL(`v1/models/${modelPath}`, target.href.endsWith("/") ? target.href : `${target.href}/`);
+  const result = await probe(url, apiKey ? { authorization: `Bearer ${apiKey}` } : {});
+  if ("error" in result) return { id, status: "fail", message: `unreachable within 2s (${result.error})`, details: { embed, rerank } };
+  await result.response.body?.cancel();
+  const status = result.response.status;
+  const details = { embed, rerank };
+  if (result.response.ok) return { id, status: "ok", message: `reachable; embed model ${embed}, rerank model ${rerank}`, details };
+  if (status === 404) return { id, status: "fail", message: `reachable, but embed model ${embed} was not found`, details };
+  if (status === 401 || status === 403) return { id, status: "fail", message: `reachable, but authentication was rejected (HTTP ${status})`, details };
+  return { id, status: "fail", message: `reachable, but returned HTTP ${status}`, details };
+}
+
+async function checkTeamSync(sync: SyncState): Promise<McpCheck[]> {
+  if (sync.state === "unset") {
+    return [{ id: "sync:config", status: "ok", message: "team sync not configured; fix memory stays local" }];
+  }
+  if (sync.state === "invalid") return [{ id: "sync:config", status: "fail", message: sync.message }];
+  const checks: McpCheck[] = [{ id: "sync:config", status: "ok", message: "IMMUNENET_API_URL and IMMUNENET_API_TOKEN are valid" }];
+  const health = await probe(new URL("/healthz", sync.endpoint), {});
+  if ("error" in health) {
+    checks.push({ id: "sync:healthz", status: "fail", message: `API /healthz unreachable within 2s (${health.error})` });
+  } else {
+    await health.response.body?.cancel();
+    checks.push(health.response.ok
+      ? { id: "sync:healthz", status: "ok", message: "API /healthz is reachable" }
+      : { id: "sync:healthz", status: "fail", message: `API /healthz returned HTTP ${health.response.status}` });
+  }
+  const feedUrl = new URL(sync.endpoint);
+  feedUrl.searchParams.set("since", "0");
+  const feed = await probe(feedUrl, { authorization: `Bearer ${sync.token}` });
+  if ("error" in feed) {
+    checks.push({ id: "sync:feed", status: "fail", message: `team feed unreachable within 2s (${feed.error})` });
+    return checks;
+  }
+  const { response } = feed;
+  if (response.status === 401 || response.status === 403) {
+    await response.body?.cancel();
+    checks.push({ id: "sync:feed", status: "fail", message: `token rejected (HTTP ${response.status}); check IMMUNENET_API_TOKEN` });
+  } else if (!response.ok) {
+    await response.body?.cancel();
+    checks.push({ id: "sync:feed", status: "fail", message: `team feed returned HTTP ${response.status}` });
+  } else {
+    const body: unknown = await response.json().catch(() => undefined);
+    const valid = typeof body === "object" && body !== null && Array.isArray((body as { items?: unknown }).items);
+    checks.push(valid
+      ? { id: "sync:feed", status: "ok", message: "token accepted; team feed is reachable" }
+      : { id: "sync:feed", status: "fail", message: "team feed returned an unexpected response" });
+  }
+  return checks;
+}
+
+async function doctorMcp(repo: string, env: NodeJS.ProcessEnv): Promise<McpReport> {
+  const root = resolve(repo);
+  const info = await stat(root).catch(() => undefined);
+  const checks: McpCheck[] = [];
+  if (!info?.isDirectory()) {
+    checks.push({ id: "repo", status: "fail", message: "repository directory does not exist" });
+  } else {
+    for (const report of await inspectAgentConfig(root)) {
+      const id = `agent:${relative(root, report.path)}`;
+      const { state } = report;
+      if (state.kind === "ok") {
+        checks.push({ id, status: "ok", message: report.optional ? "ImmuneNet hooks installed" : "ImmuneNet configured" });
+      } else if (state.kind === "missing") {
+        checks.push(report.optional
+          ? { id, status: "ok", message: "not installed (optional; add with init --mcp --hooks)" }
+          : { id, status: "warn", message: `not configured; run immunenet init --mcp --client ${report.client}` });
+      } else if (state.kind === "incomplete") {
+        checks.push(report.optional
+          ? { id, status: "ok", message: "present without ImmuneNet hooks (optional)" }
+          : { id, status: "warn", message: "ImmuneNet setting is missing; run immunenet init --mcp" });
+      } else {
+        checks.push(state.broken
+          ? { id, status: "fail", message: state.reason }
+          : { id, status: "warn", message: `${state.reason}; left unchanged by init` });
+      }
+    }
+  }
+
+  const sync = fixSyncState(env);
+  const localPath = resolve(env.IMMUNENET_FIX_DB?.trim() || join(homedir(), ".immunenet", "fixes.sqlite3"));
+  const databasePath = sync.state === "ready" ? `${localPath}.team-${sync.namespace}` : localPath;
+  checks.push(inspectFixDatabase(databasePath, sync.state === "ready"));
+  checks.push(await checkSie(env));
+  checks.push(...await checkTeamSync(sync));
+
+  const status: Level = checks.some((check) => check.status === "fail") ? "fail"
+    : checks.some((check) => check.status === "warn") ? "warn" : "ok";
+  return { status, exitCode: status === "fail" ? 1 : 0, repo: root, checks };
+}
+
 async function main(args: string[]): Promise<void> {
   if (args.length === 0 || args.includes("--help")) {
     console.log(help);
@@ -64,7 +273,7 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     case "init": {
-      const usage = "Usage: immunenet init [--repo <path>] [--force] or immunenet init --mcp [--repo <path>] [--client claude|codex|cursor|all]";
+      const usage = "Usage: immunenet init [--repo <path>] [--force] or immunenet init --mcp [--repo <path>] [--client claude|codex|cursor|all] [--hooks]";
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
@@ -73,19 +282,20 @@ async function main(args: string[]): Promise<void> {
           force: { type: "boolean" },
           mcp: { type: "boolean" },
           client: { type: "string" },
+          hooks: { type: "boolean" },
         },
       });
       if (positionals.length !== 0) throw new Error(usage);
       if (values.mcp) {
         if (values.force) throw new Error(usage);
-        const outcome = await initMcpOnboarding(values.repo, parseMcpClient(values.client));
+        const outcome = await initMcpOnboarding(values.repo, parseMcpClient(values.client), { hooks: Boolean(values.hooks) });
         console.log(JSON.stringify(outcome.output));
         const conflicts = outcome.output.files.filter((file) => file.status === "conflict").length;
         if (conflicts) console.error(`${conflicts} existing ImmuneNet setting(s) conflict and were left unchanged; review the reported files`);
         process.exitCode = outcome.exitCode;
         return;
       }
-      if (values.client !== undefined) throw new Error(usage);
+      if (values.client !== undefined || values.hooks) throw new Error(usage);
       console.log(JSON.stringify(await initLock(values.repo, Boolean(values.force))));
       return;
     }
@@ -115,7 +325,21 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     case "doctor": {
-      const { values } = parseArgs({ args: rest, options: { json: { type: "boolean" } } });
+      const { values } = parseArgs({
+        args: rest,
+        options: { json: { type: "boolean" }, mcp: { type: "boolean" }, repo: { type: "string" } },
+      });
+      if (values.mcp) {
+        const report = await doctorMcp(values.repo ?? ".", process.env);
+        if (values.json) console.log(JSON.stringify(report));
+        else {
+          for (const check of report.checks) console.log(`${check.status.padEnd(4)}  ${check.id}  ${check.message}`);
+          console.log(`overall ${report.status}`);
+        }
+        process.exitCode = report.exitCode;
+        return;
+      }
+      if (values.repo !== undefined) throw new Error("Usage: immunenet doctor --mcp [--repo <path>] [--json]");
       const presence = inspectEnvironment();
       const nodeMajor = Number(process.versions.node.split(".")[0]);
       const checks = {

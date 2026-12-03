@@ -19,6 +19,11 @@ export interface OnboardingOutcome {
   exitCode: 0 | 2;
 }
 
+export interface OnboardingOptions {
+  /** Adds optional Claude Code hooks to .claude/settings.json. Requires client claude or all. */
+  hooks?: boolean;
+}
+
 const SERVER = "immunenet";
 const SERVER_ENTRY = { command: "immunenet", args: ["mcp"] };
 
@@ -49,39 +54,99 @@ const CURSOR_RULE = [
   "",
 ].join("\n");
 
-type Plan = { kind: "unchanged" } | { kind: "write"; next: string } | { kind: "conflict"; reason: string };
+// Optional Claude Code hooks. Each is a shell command that reads the hook payload from stdin, prints a
+// nudge as additionalContext only when the event looks relevant, and always exits 0 so it never blocks work.
+// The marker identifies ImmuneNet's hooks; a different command carrying it is treated as a conflict.
+export const HOOK_MARKER = "immunenet:fix-memory";
+const POST_TOOL_MESSAGE = "ImmuneNet fix memory: this looks like a test or regression check. If it failed, call search_fixes with the observed symptom before changing code. If it passed after a fix, call report_fix_outcome for a fix you applied, or save_fix for a new passing resolution.";
+const PROMPT_MESSAGE = "ImmuneNet fix memory: for an ordinary functional bug, call search_fixes with the observed symptom and relevant context before implementing a fix. After a passing regression check, call report_fix_outcome or save_fix.";
+const hookCommand = (event: string, payloadField: string, gate: string, message: string) =>
+  `node -e '/* ${HOOK_MARKER} */ let s="";process.stdin.setEncoding("utf8");process.stdin.on("data",d=>s+=d).on("end",()=>{try{const t=String(JSON.parse(s)${payloadField}??"");if(!${gate}.test(t))return;process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"${event}",additionalContext:"${message}"}}))}catch{}});'`;
+const POST_TOOL_HOOK = hookCommand(
+  "PostToolUse",
+  ".tool_input?.command",
+  "/(^|[^a-z])(test|tests|pytest|vitest|jest|check)([^a-z]|$)/i",
+  POST_TOOL_MESSAGE,
+);
+const PROMPT_HOOK = hookCommand(
+  "UserPromptSubmit",
+  ".prompt",
+  "/(^|[^a-z])(bug|bugs|fail|fails|failing|failure|error|errors|regression|broken|crash|crashes|exception|traceback)([^a-z]|$)/i",
+  PROMPT_MESSAGE,
+);
+const HOOK_ENTRIES = [
+  { event: "PostToolUse", entry: { matcher: "Bash", hooks: [{ type: "command", command: POST_TOOL_HOOK }] } },
+  { event: "UserPromptSubmit", entry: { hooks: [{ type: "command", command: PROMPT_HOOK }] } },
+] as const;
+
+type Plan = { kind: "unchanged" } | { kind: "write"; next: string } | { kind: "conflict"; reason: string; broken: boolean };
 type Planner = (current: string | undefined) => Plan;
 
 interface Target {
   client: AgentClient;
   path: string;
   plan: Planner;
+  /** Optional targets are written only when OnboardingOptions.hooks is set. */
+  hooks?: true;
 }
 
 const unchanged: Plan = { kind: "unchanged" };
 const write = (next: string): Plan => ({ kind: "write", next });
-const conflict = (reason: string): Plan => ({ kind: "conflict", reason });
+// `broken` marks files a client cannot load at all (syntax or structure), as opposed to a custom setting.
+const conflict = (reason: string, broken = false): Plan => ({ kind: "conflict", reason, broken });
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-function planJsonServer(current: string | undefined): Plan {
+function parseJsonDocument(current: string | undefined): { document: Record<string, unknown> } | Plan {
   let document: unknown = {};
   if (current !== undefined && current.trim() !== "") {
     try {
       document = JSON.parse(current);
     } catch {
-      return conflict("existing file is not valid JSON");
+      return conflict("existing file is not valid JSON", true);
     }
   }
-  if (!isObject(document)) return conflict("existing file is not a JSON object");
+  if (!isObject(document)) return conflict("existing file is not a JSON object", true);
+  return { document };
+}
+
+function planJsonServer(current: string | undefined): Plan {
+  const parsed = parseJsonDocument(current);
+  if ("kind" in parsed) return parsed;
+  const { document } = parsed;
   const servers: unknown = "mcpServers" in document ? document.mcpServers : {};
-  if (!isObject(servers)) return conflict("mcpServers is not an object");
+  if (!isObject(servers)) return conflict("mcpServers is not an object", true);
   if (Object.hasOwn(servers, SERVER)) {
     return isDeepStrictEqual(servers[SERVER], SERVER_ENTRY)
       ? unchanged
       : conflict(`mcpServers.${SERVER} already exists with different settings`);
   }
   return write(`${JSON.stringify({ ...document, mcpServers: { ...servers, [SERVER]: SERVER_ENTRY } }, null, 2)}\n`);
+}
+
+function planHooks(current: string | undefined): Plan {
+  const parsed = parseJsonDocument(current);
+  if ("kind" in parsed) return parsed;
+  const { document } = parsed;
+  const hooks: unknown = "hooks" in document ? document.hooks : {};
+  if (!isObject(hooks)) return conflict("hooks is not an object", true);
+  const next: Record<string, unknown> = { ...hooks };
+  let added = false;
+  for (const { event, entry } of HOOK_ENTRIES) {
+    const existing: unknown = Object.hasOwn(hooks, event) ? hooks[event] : [];
+    if (!Array.isArray(existing)) return conflict(`hooks.${event} is not an array`, true);
+    const commands = existing.flatMap((item): string[] => isObject(item) && Array.isArray(item.hooks)
+      ? item.hooks.flatMap((hook: unknown) => isObject(hook) && typeof hook.command === "string" ? [hook.command] : [])
+      : []);
+    if (commands.includes(entry.hooks[0].command)) continue;
+    if (commands.some((command) => command.includes(HOOK_MARKER))) {
+      return conflict(`hooks.${event} already has an ImmuneNet hook with different settings`);
+    }
+    next[event] = [...existing, entry];
+    added = true;
+  }
+  if (!added) return unchanged;
+  return write(`${JSON.stringify({ ...document, hooks: next }, null, 2)}\n`);
 }
 
 function appendBlock(text: string, block: string): string {
@@ -136,6 +201,7 @@ function planCursorRule(current: string | undefined): Plan {
 const TARGETS: Target[] = [
   { client: "claude", path: ".mcp.json", plan: planJsonServer },
   { client: "claude", path: "CLAUDE.md", plan: planMarkdown },
+  { client: "claude", path: ".claude/settings.json", plan: planHooks, hooks: true },
   { client: "codex", path: ".codex/config.toml", plan: planToml },
   { client: "codex", path: "AGENTS.md", plan: planMarkdown },
   { client: "cursor", path: ".cursor/mcp.json", plan: planJsonServer },
@@ -148,21 +214,28 @@ export function parseMcpClient(value: string | undefined): McpClient {
   throw new Error("--client must be one of claude, codex, cursor, or all");
 }
 
+type ExistingFile = { text?: string } | { error: string };
+
+async function readExisting(path: string): Promise<ExistingFile> {
+  try {
+    return { text: await readFile(path, "utf8") };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return {};
+    return { error: `cannot read existing file (${code ?? "unknown"})` };
+  }
+}
+
 async function applyTarget(root: string, target: Target): Promise<OnboardingFile> {
   const path = join(root, target.path);
   const file = { path, client: target.client };
-  let current: string | undefined;
-  try {
-    current = await readFile(path, "utf8");
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT") return { ...file, status: "conflict", reason: `cannot read existing file (${code ?? "unknown"})` };
-  }
-  const plan = target.plan(current);
+  const existing = await readExisting(path);
+  if ("error" in existing) return { ...file, status: "conflict", reason: existing.error };
+  const plan = target.plan(existing.text);
   if (plan.kind === "conflict") return { ...file, status: "conflict", reason: plan.reason };
   if (plan.kind === "unchanged") return { ...file, status: "unchanged" };
   await mkdir(dirname(path), { recursive: true });
-  if (current === undefined) {
+  if (existing.text === undefined) {
     await writeFile(path, plan.next, { flag: "wx" });
     return { ...file, status: "created" };
   }
@@ -170,16 +243,53 @@ async function applyTarget(root: string, target: Target): Promise<OnboardingFile
   return { ...file, status: "updated" };
 }
 
+export type AgentConfigState =
+  | { kind: "ok" }
+  | { kind: "missing" }
+  | { kind: "incomplete" }
+  | { kind: "conflict"; reason: string; broken: boolean };
+
+export interface AgentConfigReport {
+  path: string;
+  client: AgentClient;
+  /** Optional files (hooks) are not required for ImmuneNet to work. */
+  optional: boolean;
+  state: AgentConfigState;
+}
+
+/**
+ * Read-only inspection of the agent files that `init --mcp` manages. Nothing is written.
+ * A missing file is reported as `missing`; present files are compared with what init would write.
+ */
+export async function inspectAgentConfig(repo: string): Promise<AgentConfigReport[]> {
+  const root = resolve(repo);
+  return Promise.all(TARGETS.map(async (target): Promise<AgentConfigReport> => {
+    const path = join(root, target.path);
+    const report = { path, client: target.client, optional: Boolean(target.hooks) };
+    const existing = await readExisting(path);
+    if ("error" in existing) return { ...report, state: { kind: "conflict", reason: existing.error, broken: true } };
+    if (existing.text === undefined) return { ...report, state: { kind: "missing" } };
+    const plan = target.plan(existing.text);
+    if (plan.kind === "unchanged") return { ...report, state: { kind: "ok" } };
+    if (plan.kind === "write") return { ...report, state: { kind: "incomplete" } };
+    return { ...report, state: { kind: "conflict", reason: plan.reason, broken: plan.broken } };
+  }));
+}
+
 /**
  * Adds ImmuneNet's fix-memory MCP server and agent guidance to a repository.
  * Existing files are merged or left untouched; any conflicting user setting is reported, never overwritten.
  */
-export async function initMcpOnboarding(repo: string, client: McpClient): Promise<OnboardingOutcome> {
+export async function initMcpOnboarding(repo: string, client: McpClient, options: OnboardingOptions = {}): Promise<OnboardingOutcome> {
+  if (options.hooks && client !== "claude" && client !== "all") {
+    throw new Error("--hooks requires --client claude or all");
+  }
   const root = resolve(repo);
   const info = await stat(root).catch(() => undefined);
   if (!info?.isDirectory()) throw new Error("init --mcp requires an existing repository directory");
   const files: OnboardingFile[] = [];
-  for (const target of TARGETS.filter((item) => client === "all" || item.client === client)) {
+  const selected = TARGETS.filter((item) => (client === "all" || item.client === client) && (!item.hooks || options.hooks));
+  for (const target of selected) {
     files.push(await applyTarget(root, target));
   }
   const conflicts = files.filter((file) => file.status === "conflict").length;
