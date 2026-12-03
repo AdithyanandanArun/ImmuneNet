@@ -5,67 +5,73 @@ import { digestJson, parseManifest } from "@immunenet/protocol";
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
+import { fixInstructions, registerFixTools } from "./fix-tools.ts";
 
-const paths = z.array(z.string().min(1).max(4096)).max(25)
-  .parse(JSON.parse(process.env.IMMUNENET_MCP_MANIFESTS ?? "[]"));
-const manifests = await Promise.all(paths.map(async (path) => parseManifest(JSON.parse(await readFile(path, "utf8")))));
-const catalog = new Map(manifests.map((manifest) => [digestJson(manifest), manifest]));
-const repoPath = process.env.IMMUNENET_MCP_REPO;
-const revision = process.env.IMMUNENET_MCP_REVISION;
-const approvedPath = process.env.IMMUNENET_MCP_LOCK;
-const lockFile = approvedPath ? resolve(approvedPath) : undefined;
+export async function startMcpServer(): Promise<void> {
+  const paths = z.array(z.string().min(1).max(4096)).max(25)
+    .parse(JSON.parse(process.env.IMMUNENET_MCP_MANIFESTS ?? "[]"));
+  const manifests = await Promise.all(paths.map(async (path) => parseManifest(JSON.parse(await readFile(path, "utf8")))));
+  const catalog = new Map(manifests.map((manifest) => [digestJson(manifest), manifest]));
+  const repoPath = process.env.IMMUNENET_MCP_REPO;
+  const revision = process.env.IMMUNENET_MCP_REVISION;
+  const approvedPath = process.env.IMMUNENET_MCP_LOCK;
+  const lockFile = approvedPath ? resolve(approvedPath) : undefined;
 
-const server = new McpServer({ name: "immunenet", version: "0.1.0" });
-const result = (value: object, isError = false) => ({
-  isError,
-  structuredContent: value,
-  content: [{ type: "text" as const, text: JSON.stringify(value) }],
-});
-const readOnly = { readOnlyHint: true, openWorldHint: false };
+  const server = new McpServer({ name: "immunenet", version: "0.1.0" }, { instructions: fixInstructions });
+  server.server.onclose = registerFixTools(server);
+  const result = (value: object, isError = false) => ({
+    isError,
+    structuredContent: value,
+    content: [{ type: "text" as const, text: JSON.stringify(value) }],
+  });
+  const readOnly = { readOnlyHint: true, openWorldHint: false };
 
-server.registerTool("discover_vaccines", {
-  description: "Rank locally configured regression vaccines for an ordinary software behavior.",
-  inputSchema: z.object({ task: z.string().trim().min(1).max(2048) }),
-  annotations: readOnly,
-}, async ({ task }) => result(await planProtection(task, manifests)));
+  server.registerTool("discover_vaccines", {
+    description: "Rank locally configured regression vaccines for an ordinary software behavior.",
+    inputSchema: z.object({ task: z.string().trim().min(1).max(2048) }),
+    annotations: readOnly,
+  }, async ({ task }) => result(await planProtection(task, manifests)));
 
-server.registerTool("inspect_vaccine", {
-  description: "Read the contract, prerequisites, controls, and provenance for a configured manifest digest.",
-  inputSchema: z.object({ digest: z.string().regex(/^sha256:[a-f0-9]{64}$/) }),
-  annotations: readOnly,
-}, ({ digest }) => {
-  const manifest = catalog.get(digest);
-  return manifest ? result({ digest, manifest }) : result({ code: "UNKNOWN_VACCINE" }, true);
-});
+  server.registerTool("inspect_vaccine", {
+    description: "Read the contract, prerequisites, controls, and provenance for a configured manifest digest.",
+    inputSchema: z.object({ digest: z.string().regex(/^sha256:[a-f0-9]{64}$/) }),
+    annotations: readOnly,
+  }, ({ digest }) => {
+    const manifest = catalog.get(digest);
+    return manifest ? result({ digest, manifest }) : result({ code: "UNKNOWN_VACCINE" }, true);
+  });
 
-let latest: Awaited<ReturnType<typeof checkRepository>> | undefined;
-let running = false;
-server.registerTool("run_approved_checks", {
-  description: "Run the operator's preconfigured lock and exact Git revision in local isolated containers.",
-  inputSchema: z.object({}).strict(),
-  annotations: { destructiveHint: false },
-}, async () => {
-  if (!repoPath || !revision || !lockFile || !/^[0-9a-f]{40}$/.test(revision)) {
-    return result({ code: "APPROVED_CHECK_NOT_CONFIGURED" }, true);
-  }
-  if (running) return result({ code: "CHECK_IN_PROGRESS" }, true);
-  running = true;
-  try {
-    latest = await checkRepository({
-      repoPath, revision, lock: JSON.parse(await readFile(lockFile, "utf8")), lockDirectory: dirname(lockFile),
-    });
-    return result(latest);
-  } catch {
-    return result({ code: "INVALID_CHECK_INPUT", exitCode: 3 }, true);
-  } finally {
-    running = false;
-  }
-});
+  let latest: Awaited<ReturnType<typeof checkRepository>> | undefined;
+  let running = false;
+  server.registerTool("run_approved_checks", {
+    description: "Run the operator's preconfigured lock and exact Git revision in local isolated containers.",
+    inputSchema: z.object({}).strict(),
+    annotations: { destructiveHint: false },
+  }, async () => {
+    if (!repoPath || !revision || !lockFile || !/^[0-9a-f]{40}$/.test(revision)) {
+      return result({ code: "APPROVED_CHECK_NOT_CONFIGURED" }, true);
+    }
+    if (running) return result({ code: "CHECK_IN_PROGRESS" }, true);
+    running = true;
+    try {
+      latest = await checkRepository({
+        repoPath, revision, lock: JSON.parse(await readFile(lockFile, "utf8")), lockDirectory: dirname(lockFile),
+      });
+      return result(latest);
+    } catch {
+      return result({ code: "INVALID_CHECK_INPUT", exitCode: 3 }, true);
+    } finally {
+      running = false;
+    }
+  });
 
-server.registerTool("read_check_evidence", {
-  description: "Read the latest redacted check outcome and output digest in this session.",
-  inputSchema: z.object({}).strict(),
-  annotations: readOnly,
-}, () => result({ running, latest: latest ?? null }));
+  server.registerTool("read_check_evidence", {
+    description: "Read the latest redacted check outcome and output digest in this session.",
+    inputSchema: z.object({}).strict(),
+    annotations: readOnly,
+  }, () => result({ running, latest: latest ?? null }));
 
-await server.connect(new StdioServerTransport());
+  await server.connect(new StdioServerTransport());
+}
+
+if (import.meta.main) await startMcpServer();

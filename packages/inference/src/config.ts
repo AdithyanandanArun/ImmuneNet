@@ -151,7 +151,7 @@ function validateBaseUrl(raw: string, allowInsecureHttp: boolean): string {
   return href.endsWith("/") ? href.slice(0, -1) : href;
 }
 
-export function loadInferenceConfig(env: Env = process.env): InferenceConfig {
+export function loadInferenceConfig(env: Env = process.env, options: { embedOnly?: boolean } = {}): InferenceConfig {
   const baseUrlRaw = read(env, "SIE_BASE_URL");
   const apiKey = env["SIE_API_KEY"]?.trim() ? env["SIE_API_KEY"] : undefined;
   const allowInsecureHttp = parseBoolean(env, "SIE_ALLOW_INSECURE_HTTP", false);
@@ -166,10 +166,11 @@ export function loadInferenceConfig(env: Env = process.env): InferenceConfig {
     ? null
     : validateBaseUrl(baseUrlRaw, allowInsecureHttp);
 
+  const embed = requireValue(env, "SIE_EMBED_MODEL");
   const models: ModelConfig = {
-    embed: requireValue(env, "SIE_EMBED_MODEL"),
-    extract: requireValue(env, "SIE_EXTRACT_MODEL"),
-    rerank: requireValue(env, "SIE_RERANK_MODEL"),
+    embed,
+    extract: options.embedOnly ? embed : requireValue(env, "SIE_EXTRACT_MODEL"),
+    rerank: options.embedOnly ? embed : requireValue(env, "SIE_RERANK_MODEL"),
   };
 
   const retryBaseDelayMs = parseInteger(env, "SIE_RETRY_BASE_MS", DEFAULT_RETRY_BASE_DELAY_MS, 1, 60_000);

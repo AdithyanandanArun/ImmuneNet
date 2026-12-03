@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
@@ -14,7 +17,9 @@ test("client discovers and inspects the queued cancellation vaccine through stdi
   }));
   try {
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 4);
+    assert.deepEqual(listed.tools.map(({ name }) => name).sort(), [
+      "discover_vaccines", "inspect_vaccine", "read_check_evidence", "run_approved_checks", "save_fix", "search_fixes",
+    ]);
     const discovery = await client.callTool({ name: "discover_vaccines", arguments: { task: "Queue rejects aborted tasks" } });
     const { suggestions } = discovery.structuredContent as { suggestions: { digest: string; review: string }[] };
     assert.equal(suggestions.length, 1);
@@ -26,5 +31,54 @@ test("client discovers and inspects the queued cancellation vaccine through stdi
     assert.equal((blocked.structuredContent as { code: string }).code, "APPROVED_CHECK_NOT_CONFIGURED");
   } finally {
     await client.close();
+  }
+});
+
+test("the installed-command entry point saves across sessions and distinguishes SIE unavailability from a miss", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "immunenet-mcp-memory-"));
+  const executable = fileURLToPath(new URL("../../cli/src/cli.ts", import.meta.url));
+  async function connect() {
+    const client = new Client({ name: "immunenet-fix-memory-test", version: "1.0.0" });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [executable, "mcp"],
+      env: { IMMUNENET_FIX_DB: join(directory, "fixes.sqlite3"), SIE_BASE_URL: "", SIE_API_KEY: "" },
+    }));
+    return client;
+  }
+  const fix = {
+    title: "Deduplicate refresh", symptom: "A stale cached response starts a second refresh while one is already pending.",
+    context: "JavaScript async cache", resolution: "Reuse the in-flight refresh promise for that cache key.",
+    verification: { check: "Two callers shared one refresh", outcome: "passed" },
+  };
+  try {
+    const first = await connect();
+    let id: unknown;
+    try {
+      assert.match(first.getInstructions() ?? "", /search_fixes.*save_fix/);
+      const miss = await first.callTool({ name: "search_fixes", arguments: { symptom: fix.symptom } });
+      assert.deepEqual(miss.structuredContent, { status: "NO_MATCH", candidates: [], search: null });
+      const invalid = await first.callTool({ name: "save_fix", arguments: { ...fix, verification: { ...fix.verification, outcome: "failed" } } });
+      assert.equal(invalid.isError, true);
+      const saved = await first.callTool({ name: "save_fix", arguments: fix });
+      const record = saved.structuredContent as { id?: string; status?: string };
+      id = record.id;
+      assert.match(String(id), /^sha256:[0-9a-f]{64}$/);
+      assert.equal(record.status, "SAVED");
+    } finally {
+      await first.close();
+    }
+
+    const second = await connect();
+    try {
+      const duplicate = await second.callTool({ name: "save_fix", arguments: fix });
+      assert.deepEqual(duplicate.structuredContent, { id, status: "ALREADY_SAVED", verificationSource: "agent-reported" });
+      const unavailable = await second.callTool({ name: "search_fixes", arguments: { symptom: fix.symptom } });
+      assert.equal(unavailable.isError, true);
+      assert.deepEqual(unavailable.structuredContent, { status: "SEARCH_UNAVAILABLE", code: "SIE_CONFIGURATION_REQUIRED" });
+    } finally {
+      await second.close();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });

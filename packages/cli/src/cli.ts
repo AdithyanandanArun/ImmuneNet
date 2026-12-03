@@ -8,12 +8,14 @@ import { checkRepository, compileQueueBinding, matchVaccineToRepository, planPro
 import { indexRepository } from "@immunenet/indexer";
 import { createInferenceClient, inspectEnvironment, loadInferenceConfig, ProviderError } from "@immunenet/inference";
 import { draftFromManifest, extractSourceClaims, importDraft, importSource, SourceUnavailableError } from "@immunenet/ingest";
+import { startMcpServer } from "@immunenet/mcp";
 import { digestJson, parseManifest } from "@immunenet/protocol";
 import { syncLocalRegistry } from "./registry.ts";
 import { evolvePlan, initLock, replayEvidence, verifyRepairPlan } from "./workflows.ts";
 
 const help = `Usage: immunenet <command> [options]
 
+  mcp                                         Start the fix memory MCP server over stdio
   init [--repo <path>] [--force]              Create an empty immunenet.lock.json
   doctor [--json]                             Check local tools and SIE configuration
   validate <manifest.json> [--json]            Validate a vaccine and print its digest
@@ -53,6 +55,11 @@ async function main(args: string[]): Promise<void> {
 
   const [command, ...rest] = args;
   switch (command) {
+    case "mcp": {
+      if (rest.length) throw new Error("Usage: immunenet mcp");
+      await startMcpServer();
+      return;
+    }
     case "init": {
       const { values, positionals } = parseArgs({
         args: rest,

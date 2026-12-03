@@ -12,6 +12,8 @@ ImmuneNet is an Infer-a-Thon Track 2 project. It calls a portable regression exp
 
 The MVP focuses on JavaScript and TypeScript concurrency behaviour in Node.js, including stale results, cancelled operations, and duplicate execution where the API promises deduplication.
 
+Install `immunenet mcp` to let a coding agent search previously saved fixes with SIE and remember a new resolution after its regression check passes. [MCP setup and usage](packages/mcp/README.md#remember-and-reuse-bug-fixes)
+
 ## Project status
 
 Three historical cases replay from pinned source revisions. The queued-cancellation case reached Level 3 with a reviewed Qyu adapter. A scoped p-queue repair passed the original frozen check and all 166 upstream tests. Bounded evolution searched six variants and recorded no distinct discovery.

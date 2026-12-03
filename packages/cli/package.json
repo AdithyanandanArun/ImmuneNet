@@ -11,6 +11,7 @@
     "@immunenet/indexer": "0.1.0",
     "@immunenet/inference": "0.1.0",
     "@immunenet/ingest": "0.1.0",
+    "@immunenet/mcp": "0.1.0",
     "@immunenet/protocol": "0.1.0",
     "@immunenet/runner": "0.1.0"
   }
