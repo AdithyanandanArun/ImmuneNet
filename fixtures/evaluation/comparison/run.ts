@@ -358,6 +358,8 @@ const CASES = [
       "fixtures/cases/swr-4355-stale-page/repair/evidence.json",
       "fixtures/cases/swr-4355-stale-page/repair/repair.patch",
       "fixtures/cases/swr-4355-stale-page/repair/verify-repair.ts",
+      "fixtures/transfer/stale-completion.md",
+      "fixtures/transfer/stale-completion-target/replay.ts",
     ],
   },
   {
@@ -369,7 +371,12 @@ const CASES = [
       "fixtures/cases/async-deduplication/replay.mjs",
       "fixtures/cases/async-deduplication/adapter.mjs",
       "fixtures/cases/async-deduplication/reference",
+      "fixtures/cases/async-deduplication/repair/README.md",
+      "fixtures/cases/async-deduplication/repair/evidence.json",
       "fixtures/cases/async-deduplication/repair/repair.patch",
+      "fixtures/cases/async-deduplication/repair/verify-repair.ts",
+      "fixtures/transfer/async-deduplication.md",
+      "fixtures/transfer/stale-refresh-target/replay.ts",
     ],
   },
 ];

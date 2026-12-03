@@ -16,7 +16,7 @@
     "maxBatchSize": 32,
     "contentCacheEntries": 8192
   },
-  "serverWarmupMs": 128,
+  "serverWarmupMs": 160,
   "armA": {
     "model": "claude-sonnet-4-6",
     "tools": "none (--tools \"\")",
@@ -39,23 +39,23 @@
       "pairsScored": 4,
       "errors": 0,
       "pairsExpected": 4,
-      "recallAt1": "3/4",
-      "recallAt5": "3/4",
-      "mrr": 0.75,
-      "mrrAt5": 0.75,
+      "recallAt1": "4/4",
+      "recallAt5": "4/4",
+      "mrr": 1,
+      "mrrAt5": 1,
       "wall": {
-        "totalWallMs": 35549,
-        "meanWallMs": 8887
+        "totalWallMs": 35540,
+        "meanWallMs": 8885
       },
       "modelCalls": 4,
       "tokens": {
-        "input": 1755,
-        "cacheCreation": 19994,
-        "cacheRead": 45976,
-        "output": 441,
-        "total": 68166
+        "input": 12642,
+        "cacheCreation": 20046,
+        "cacheRead": 48100,
+        "output": 777,
+        "total": 81565
       },
-      "costUsd": 0.137059,
+      "costUsd": 0.139323,
       "note": "Reported by Claude CLI, all models, including CLI-internal side calls. Cache creation and reads depend on the CLI's prompt cache state, not just this task."
     },
     "A-control-blind": {
@@ -63,22 +63,22 @@
       "errors": 0,
       "pairsExpected": 4,
       "recallAt1": "1/4",
-      "recallAt5": "2/4",
-      "mrr": 0.313,
-      "mrrAt5": 0.313,
+      "recallAt5": "3/4",
+      "mrr": 0.35,
+      "mrrAt5": 0.35,
       "wall": {
-        "totalWallMs": 32911,
-        "meanWallMs": 8228
+        "totalWallMs": 34211,
+        "meanWallMs": 8553
       },
       "modelCalls": 4,
       "tokens": {
-        "input": 12,
-        "cacheCreation": 17467,
+        "input": 2104,
+        "cacheCreation": 17496,
         "cacheRead": 48100,
-        "output": 156,
-        "total": 65735
+        "output": 402,
+        "total": 68102
       },
-      "costUsd": 0.121608,
+      "costUsd": 0.122114,
       "note": "Control only. Same prompt with paths and exported names anonymised. Not part of the three-way comparison."
     },
     "B-lexical": {
@@ -86,17 +86,17 @@
       "errors": 0,
       "pairsExpected": 4,
       "recallAt1": "0/4",
-      "recallAt5": "2/4",
-      "mrr": 0.171,
-      "mrrAt5": 0.146,
+      "recallAt5": "3/4",
+      "mrr": 0.254,
+      "mrrAt5": 0.229,
       "wall": {
         "cold": {
-          "totalWallMs": 245,
-          "meanWallMs": 61
+          "totalWallMs": 292,
+          "meanWallMs": 73
         },
         "warm": {
-          "totalWallMs": 240,
-          "meanWallMs": 60
+          "totalWallMs": 243,
+          "meanWallMs": 61
         }
       },
       "sieCalls": 0,
@@ -108,30 +108,30 @@
       "errors": 0,
       "pairsExpected": 4,
       "recallAt1": "0/4",
-      "recallAt5": "2/4",
-      "mrr": 0.244,
-      "mrrAt5": 0.208,
+      "recallAt5": "3/4",
+      "mrr": 0.327,
+      "mrrAt5": 0.292,
       "wall": {
         "cold": {
-          "totalWallMs": 186707,
-          "meanWallMs": 46677
+          "totalWallMs": 206144,
+          "meanWallMs": 51536
         },
         "warm": {
-          "totalWallMs": 7821,
-          "meanWallMs": 1955
+          "totalWallMs": 8895,
+          "meanWallMs": 2224
         }
       },
       "sie": {
         "cold": {
           "embedDriverCalls": 8,
-          "textsSentForEmbedding": 5854,
+          "textsSentForEmbedding": 5972,
           "rerankDriverCalls": 4,
           "rerankDocs": 80
         },
         "warm": {
           "embedDriverCalls": 8,
           "textsSentForEmbedding": 0,
-          "cacheHitsServedLocally": 5854,
+          "cacheHitsServedLocally": 5972,
           "rerankDriverCalls": 4,
           "rerankDocs": 80
         }
@@ -140,61 +140,55 @@
       "costUsd": 0,
       "budget": {
         "settledCredits": 0,
-        "unknownUsageRequests": 197
+        "unknownUsageRequests": 201
       }
     }
   },
   "scorableSubset": {
     "pairsIncluded": [
       "p-queue-source",
+      "qyu-transfer",
       "swr-source",
       "async-cache-dedupe-source"
     ],
-    "pairsExcluded": [
-      {
-        "pair": "qyu-transfer",
-        "relevantMissing": [
-          "src/QyuBase.ts"
-        ]
-      }
-    ],
+    "pairsExcluded": [],
     "rationale": "A pair is scorable only when every labelled file is in the indexed corpus. Excluded pairs cannot be ranked by any arm.",
     "summary": {
       "A-frontier-only": {
-        "pairsScored": 3,
+        "pairsScored": 4,
         "errors": 0,
-        "pairsExpected": 3,
-        "recallAt1": "3/3",
-        "recallAt5": "3/3",
+        "pairsExpected": 4,
+        "recallAt1": "4/4",
+        "recallAt5": "4/4",
         "mrr": 1,
         "mrrAt5": 1
       },
       "A-control-blind": {
-        "pairsScored": 3,
+        "pairsScored": 4,
         "errors": 0,
-        "pairsExpected": 3,
-        "recallAt1": "1/3",
-        "recallAt5": "2/3",
-        "mrr": 0.417,
-        "mrrAt5": 0.417
+        "pairsExpected": 4,
+        "recallAt1": "1/4",
+        "recallAt5": "3/4",
+        "mrr": 0.35,
+        "mrrAt5": 0.35
       },
       "B-lexical": {
-        "pairsScored": 3,
+        "pairsScored": 4,
         "errors": 0,
-        "pairsExpected": 3,
-        "recallAt1": "0/3",
-        "recallAt5": "2/3",
-        "mrr": 0.228,
-        "mrrAt5": 0.194
+        "pairsExpected": 4,
+        "recallAt1": "0/4",
+        "recallAt5": "3/4",
+        "mrr": 0.254,
+        "mrrAt5": 0.229
       },
       "C-sie-full": {
-        "pairsScored": 3,
+        "pairsScored": 4,
         "errors": 0,
-        "pairsExpected": 3,
-        "recallAt1": "0/3",
-        "recallAt5": "2/3",
-        "mrr": 0.325,
-        "mrrAt5": 0.278
+        "pairsExpected": 4,
+        "recallAt1": "0/4",
+        "recallAt5": "3/4",
+        "mrr": 0.327,
+        "mrrAt5": 0.292
       }
     }
   },
@@ -222,15 +216,13 @@
       "relevant": [
         "src/QyuBase.ts"
       ],
-      "corpusComplete": false,
-      "relevantMissing": [
-        "src/QyuBase.ts"
-      ],
+      "corpusComplete": true,
+      "relevantMissing": [],
       "firstRelevantFileRank": {
-        "A-frontier-only": null,
-        "B-lexical": null,
-        "C-sie-full": null,
-        "A-control-blind": null
+        "A-frontier-only": 1,
+        "B-lexical": 3,
+        "C-sie-full": 3,
+        "A-control-blind": 5
       }
     },
     {
@@ -246,7 +238,7 @@
         "A-frontier-only": 1,
         "B-lexical": 10,
         "C-sie-full": 3,
-        "A-control-blind": 4
+        "A-control-blind": 5
       }
     },
     {
@@ -279,8 +271,8 @@
       "arm": "A-frontier-only",
       "pass": "single",
       "status": "OK",
-      "wallMs": 9591,
-      "apiDurationMs": 5080,
+      "wallMs": 9479,
+      "apiDurationMs": 5433,
       "firstRelevantFileRank": 1,
       "hitAt1": true,
       "hitAt5": true,
@@ -289,11 +281,11 @@
       "top5": [
         "source/index.ts",
         "source/options.ts",
-        "source/queue.ts",
         "test/basic.ts",
+        "source/queue.ts",
         "source/priority-queue.ts"
       ],
-      "answer": "{\"files\":[\"source/index.ts\",\"source/options.ts\",\"source/queue.ts\",\"test/basic.ts\",\"source/priority-queue.ts\"]}",
+      "answer": "{\"files\":[\"source/index.ts\",\"source/options.ts\",\"test/basic.ts\",\"source/queue.ts\",\"source/priority-queue.ts\"]}",
       "fileCount": 15,
       "promptChars": 1504,
       "promptSha256": "0d9d2cbfa8cbcb62cec9e803b73509aca3886a62b7112ee2969ceefcf0edc9d7",
@@ -306,18 +298,18 @@
       "stopReason": "end_turn",
       "tokens": {
         "input": 1746,
-        "cacheCreation": 3191,
+        "cacheCreation": 3192,
         "cacheRead": 12025,
-        "output": 283,
-        "total": 17245
+        "output": 366,
+        "total": 17329
       },
       "primaryUsage": {
         "input": 3,
-        "cacheCreation": 3191,
+        "cacheCreation": 3192,
         "cacheRead": 12025,
         "output": 40
       },
-      "costUsd": 0.0236583
+      "costUsd": 0.0237058
     },
     {
       "pair": "p-queue-source",
@@ -332,8 +324,8 @@
       "arm": "A-control-blind",
       "pass": "single",
       "status": "OK",
-      "wallMs": 8360,
-      "apiDurationMs": 1525,
+      "wallMs": 8349,
+      "apiDurationMs": 1480,
       "firstRelevantFileRank": 1,
       "hitAt1": true,
       "hitAt5": true,
@@ -358,18 +350,18 @@
       "stopReason": "end_turn",
       "tokens": {
         "input": 3,
-        "cacheCreation": 3224,
+        "cacheCreation": 3225,
         "cacheRead": 12025,
         "output": 38,
-        "total": 15290
+        "total": 15291
       },
       "primaryUsage": {
         "input": 3,
-        "cacheCreation": 3224,
+        "cacheCreation": 3225,
         "cacheRead": 12025,
         "output": 38
       },
-      "costUsd": 0.0235305
+      "costUsd": 0.0235365
     },
     {
       "pair": "p-queue-source",
@@ -384,7 +376,7 @@
       "arm": "B-lexical",
       "pass": "cold",
       "status": "OK",
-      "wallMs": 37,
+      "wallMs": 49,
       "candidates": 30,
       "firstRelevantFileRank": 3,
       "hitAt1": false,
@@ -457,7 +449,7 @@
       "arm": "C-sie-full",
       "pass": "cold",
       "status": "OK",
-      "wallMs": 25914,
+      "wallMs": 28740,
       "candidates": 50,
       "firstRelevantFileRank": 7,
       "hitAt1": false,
@@ -496,7 +488,7 @@
       "arm": "C-sie-full",
       "pass": "warm",
       "status": "OK",
-      "wallMs": 1714,
+      "wallMs": 1813,
       "candidates": 50,
       "firstRelevantFileRank": 7,
       "hitAt1": false,
@@ -527,37 +519,33 @@
       "pair": "qyu-transfer",
       "split": "held-out",
       "commit": "bb808810baa516a3b89bc62844d7611f0dc2c98e",
-      "chunks": 250,
+      "chunks": 291,
       "corpus": {
-        "indexedFiles": 17,
-        "excludedByReason": {
-          "secretContent": 1
-        },
-        "relevantMissing": [
-          "src/QyuBase.ts"
-        ]
+        "indexedFiles": 18,
+        "excludedByReason": {},
+        "relevantMissing": []
       },
       "arm": "A-frontier-only",
       "pass": "single",
       "status": "OK",
-      "wallMs": 8436,
-      "apiDurationMs": 1726,
-      "firstRelevantFileRank": null,
-      "hitAt1": false,
-      "hitAt5": false,
-      "reciprocalRank": 0,
-      "reciprocalRankAt5": 0,
+      "wallMs": 8308,
+      "apiDurationMs": 1655,
+      "firstRelevantFileRank": 1,
+      "hitAt1": true,
+      "hitAt5": true,
+      "reciprocalRank": 1,
+      "reciprocalRankAt5": 1,
       "top5": [
-        "src/Qyu.ts",
+        "src/QyuBase.ts",
         "src/qyu.spec.ts",
+        "src/Qyu.ts",
         "spec/qyu.test.ts",
-        "src/utils/promiseWithResolvers.ts",
-        "src/index.ts"
+        "src/utils/promiseWithResolvers.ts"
       ],
-      "answer": "{\"files\":[\"src/Qyu.ts\",\"src/qyu.spec.ts\",\"spec/qyu.test.ts\",\"src/utils/promiseWithResolvers.ts\",\"src/index.ts\"]}",
-      "fileCount": 17,
-      "promptChars": 1648,
-      "promptSha256": "2da38d6f7eb2f88d86b8ab61dc20e255594ef1023cde6a05b94d0852ab7f3cab",
+      "answer": "{\"files\":[\"src/QyuBase.ts\",\"src/qyu.spec.ts\",\"src/Qyu.ts\",\"spec/qyu.test.ts\",\"src/utils/promiseWithResolvers.ts\"]}",
+      "fileCount": 18,
+      "promptChars": 1725,
+      "promptSha256": "86f40fe7c88e272de7a27cf851d50201f1b5e8fb32ec8f695f137e926408cba2",
       "model": "claude-sonnet-4-6",
       "models": [
         "claude-sonnet-4-6"
@@ -566,54 +554,50 @@
       "stopReason": "end_turn",
       "tokens": {
         "input": 3,
-        "cacheCreation": 3275,
+        "cacheCreation": 3305,
         "cacheRead": 12025,
-        "output": 53,
-        "total": 15356
+        "output": 56,
+        "total": 15389
       },
       "primaryUsage": {
         "input": 3,
-        "cacheCreation": 3275,
+        "cacheCreation": 3305,
         "cacheRead": 12025,
-        "output": 53
+        "output": 56
       },
-      "costUsd": 0.0240615
+      "costUsd": 0.0242865
     },
     {
       "pair": "qyu-transfer",
       "split": "held-out",
       "commit": "bb808810baa516a3b89bc62844d7611f0dc2c98e",
-      "chunks": 250,
+      "chunks": 291,
       "corpus": {
-        "indexedFiles": 17,
-        "excludedByReason": {
-          "secretContent": 1
-        },
-        "relevantMissing": [
-          "src/QyuBase.ts"
-        ]
+        "indexedFiles": 18,
+        "excludedByReason": {},
+        "relevantMissing": []
       },
       "arm": "A-control-blind",
       "pass": "single",
       "status": "OK",
-      "wallMs": 8142,
-      "apiDurationMs": 1495,
-      "firstRelevantFileRank": null,
+      "wallMs": 8467,
+      "apiDurationMs": 1741,
+      "firstRelevantFileRank": 5,
       "hitAt1": false,
-      "hitAt5": false,
-      "reciprocalRank": 0,
-      "reciprocalRankAt5": 0,
+      "hitAt5": true,
+      "reciprocalRank": 0.2,
+      "reciprocalRankAt5": 0.2,
       "top5": [
         "spec/libraryEntrypoint.ts",
-        "src/Qyu.ts",
         "spec/testUtils/index.ts",
         "src/index.ts",
-        "src/utils/promiseWithResolvers.ts"
+        "src/Qyu.ts",
+        "src/QyuBase.ts"
       ],
-      "answer": "{\"files\":[\"file-006.ts\",\"file-010.ts\",\"file-015.ts\",\"file-012.ts\",\"file-013.ts\"]}",
-      "fileCount": 17,
-      "promptChars": 1510,
-      "promptSha256": "a116f2ad45e00069b1c1a818fd795f31e969104cea91c157c3d1688c56571697",
+      "answer": "{\"files\":[\"file-007.ts\",\"file-016.ts\",\"file-013.ts\",\"file-011.ts\",\"file-003.ts\"]}",
+      "fileCount": 18,
+      "promptChars": 1545,
+      "promptSha256": "eee28ce82326143e92709fcf0228b6541fecbe2d4c25416502dfdf5a1f3b3a23",
       "model": "claude-sonnet-4-6",
       "models": [
         "claude-sonnet-4-6"
@@ -622,50 +606,45 @@
       "stopReason": "end_turn",
       "tokens": {
         "input": 3,
-        "cacheCreation": 3215,
+        "cacheCreation": 3229,
         "cacheRead": 12025,
         "output": 38,
-        "total": 15281
+        "total": 15295
       },
       "primaryUsage": {
         "input": 3,
-        "cacheCreation": 3215,
+        "cacheCreation": 3229,
         "cacheRead": 12025,
         "output": 38
       },
-      "costUsd": 0.0234765
+      "costUsd": 0.0235605
     },
     {
       "pair": "qyu-transfer",
       "split": "held-out",
       "commit": "bb808810baa516a3b89bc62844d7611f0dc2c98e",
-      "chunks": 250,
+      "chunks": 291,
       "corpus": {
-        "indexedFiles": 17,
-        "excludedByReason": {
-          "secretContent": 1
-        },
-        "relevantMissing": [
-          "src/QyuBase.ts"
-        ]
+        "indexedFiles": 18,
+        "excludedByReason": {},
+        "relevantMissing": []
       },
       "arm": "B-lexical",
       "pass": "cold",
       "status": "OK",
-      "wallMs": 7,
+      "wallMs": 11,
       "candidates": 30,
-      "firstRelevantFileRank": null,
+      "firstRelevantFileRank": 3,
       "hitAt1": false,
-      "hitAt5": false,
-      "reciprocalRank": 0,
-      "reciprocalRankAt5": 0,
+      "hitAt5": true,
+      "reciprocalRank": 0.3333333333333333,
+      "reciprocalRankAt5": 0.3333333333333333,
       "top5": [
         "src/qyu.spec.ts",
         "README.md",
-        "spec/qyu.test.ts",
-        "LICENSE.md"
+        "src/QyuBase.ts"
       ],
-      "chunkFirstRelevantRank": null,
+      "chunkFirstRelevantRank": 11,
       "calls": {
         "embedCalls": 0,
         "embedTexts": 0,
@@ -678,33 +657,28 @@
       "pair": "qyu-transfer",
       "split": "held-out",
       "commit": "bb808810baa516a3b89bc62844d7611f0dc2c98e",
-      "chunks": 250,
+      "chunks": 291,
       "corpus": {
-        "indexedFiles": 17,
-        "excludedByReason": {
-          "secretContent": 1
-        },
-        "relevantMissing": [
-          "src/QyuBase.ts"
-        ]
+        "indexedFiles": 18,
+        "excludedByReason": {},
+        "relevantMissing": []
       },
       "arm": "B-lexical",
       "pass": "warm",
       "status": "OK",
-      "wallMs": 7,
+      "wallMs": 10,
       "candidates": 30,
-      "firstRelevantFileRank": null,
+      "firstRelevantFileRank": 3,
       "hitAt1": false,
-      "hitAt5": false,
-      "reciprocalRank": 0,
-      "reciprocalRankAt5": 0,
+      "hitAt5": true,
+      "reciprocalRank": 0.3333333333333333,
+      "reciprocalRankAt5": 0.3333333333333333,
       "top5": [
         "src/qyu.spec.ts",
         "README.md",
-        "spec/qyu.test.ts",
-        "LICENSE.md"
+        "src/QyuBase.ts"
       ],
-      "chunkFirstRelevantRank": null,
+      "chunkFirstRelevantRank": 11,
       "calls": {
         "embedCalls": 0,
         "embedTexts": 0,
@@ -718,83 +692,75 @@
       "pair": "qyu-transfer",
       "split": "held-out",
       "commit": "bb808810baa516a3b89bc62844d7611f0dc2c98e",
-      "chunks": 250,
+      "chunks": 291,
       "corpus": {
-        "indexedFiles": 17,
-        "excludedByReason": {
-          "secretContent": 1
-        },
-        "relevantMissing": [
-          "src/QyuBase.ts"
-        ]
+        "indexedFiles": 18,
+        "excludedByReason": {},
+        "relevantMissing": []
       },
       "arm": "C-sie-full",
       "pass": "cold",
       "status": "OK",
-      "wallMs": 10903,
-      "candidates": 39,
-      "firstRelevantFileRank": null,
+      "wallMs": 12247,
+      "candidates": 40,
+      "firstRelevantFileRank": 3,
       "hitAt1": false,
-      "hitAt5": false,
-      "reciprocalRank": 0,
-      "reciprocalRankAt5": 0,
+      "hitAt5": true,
+      "reciprocalRank": 0.3333333333333333,
+      "reciprocalRankAt5": 0.3333333333333333,
       "top5": [
         "src/qyu.spec.ts",
         "README.md",
-        "spec/qyu.test.ts",
-        "LICENSE.md"
+        "src/QyuBase.ts",
+        "spec/qyu.test.ts"
       ],
-      "chunkFirstRelevantRank": null,
+      "chunkFirstRelevantRank": 6,
       "calls": {
         "embedCalls": 2,
-        "embedTexts": 251,
+        "embedTexts": 292,
         "rerankCalls": 1,
         "rerankDocs": 20
       },
       "cacheLookups": {
         "hits": 0,
-        "misses": 251
+        "misses": 292
       }
     },
     {
       "pair": "qyu-transfer",
       "split": "held-out",
       "commit": "bb808810baa516a3b89bc62844d7611f0dc2c98e",
-      "chunks": 250,
+      "chunks": 291,
       "corpus": {
-        "indexedFiles": 17,
-        "excludedByReason": {
-          "secretContent": 1
-        },
-        "relevantMissing": [
-          "src/QyuBase.ts"
-        ]
+        "indexedFiles": 18,
+        "excludedByReason": {},
+        "relevantMissing": []
       },
       "arm": "C-sie-full",
       "pass": "warm",
       "status": "OK",
-      "wallMs": 1694,
-      "candidates": 39,
-      "firstRelevantFileRank": null,
+      "wallMs": 2003,
+      "candidates": 40,
+      "firstRelevantFileRank": 3,
       "hitAt1": false,
-      "hitAt5": false,
-      "reciprocalRank": 0,
-      "reciprocalRankAt5": 0,
+      "hitAt5": true,
+      "reciprocalRank": 0.3333333333333333,
+      "reciprocalRankAt5": 0.3333333333333333,
       "top5": [
         "src/qyu.spec.ts",
         "README.md",
-        "spec/qyu.test.ts",
-        "LICENSE.md"
+        "src/QyuBase.ts",
+        "spec/qyu.test.ts"
       ],
-      "chunkFirstRelevantRank": null,
+      "chunkFirstRelevantRank": 6,
       "calls": {
         "embedCalls": 2,
-        "embedTexts": 251,
+        "embedTexts": 292,
         "rerankCalls": 1,
         "rerankDocs": 20
       },
       "cacheLookups": {
-        "hits": 251,
+        "hits": 292,
         "misses": 0
       },
       "sameRankingAsCold": true
@@ -803,20 +769,19 @@
       "pair": "swr-source",
       "split": "development",
       "commit": "9ed1240a4cf799e316a793c22c6800cc6482d389",
-      "chunks": 3721,
+      "chunks": 3798,
       "corpus": {
-        "indexedFiles": 283,
+        "indexedFiles": 284,
         "excludedByReason": {
-          "generatedOrDependency": 4,
-          "secretContent": 1
+          "generatedOrDependency": 4
         },
         "relevantMissing": []
       },
       "arm": "A-frontier-only",
       "pass": "single",
       "status": "OK",
-      "wallMs": 9150,
-      "apiDurationMs": 1973,
+      "wallMs": 9450,
+      "apiDurationMs": 4545,
       "firstRelevantFileRank": 1,
       "hitAt1": true,
       "hitAt5": true,
@@ -825,69 +790,69 @@
       "top5": [
         "src/infinite/index.ts",
         "src/_internal/utils/mutate.ts",
-        "src/_internal/utils/timestamp.ts",
-        "test/use-swr-infinite.test.tsx",
-        "src/infinite/types.ts"
+        "src/index/use-swr.ts",
+        "src/_internal/utils/cache.ts",
+        "test/use-swr-infinite.test.tsx"
       ],
-      "answer": "{\"files\":[\"src/infinite/index.ts\",\"src/_internal/utils/mutate.ts\",\"src/_internal/utils/timestamp.ts\",\"test/use-swr-infinite.test.tsx\",\"src/infinite/types.ts\"]}",
-      "fileCount": 283,
-      "promptChars": 20947,
-      "promptSha256": "5792b33f3f268dd9bb63d077a78f915b0d273821872a02d07d9c49935e25db0c",
+      "answer": "{\"files\":[\"src/infinite/index.ts\",\"src/_internal/utils/mutate.ts\",\"src/index/use-swr.ts\",\"src/_internal/utils/cache.ts\",\"test/use-swr-infinite.test.tsx\"]}",
+      "fileCount": 284,
+      "promptChars": 20995,
+      "promptSha256": "3ad19ed8d7b1675fc9c100a6853494b2ee52e4c5aa20339a8e4ce9c9a201e2b8",
       "model": "claude-sonnet-4-6",
       "models": [
+        "claude-haiku-5-5",
         "claude-sonnet-4-6"
       ],
       "numTurns": 1,
       "stopReason": "end_turn",
       "tokens": {
-        "input": 3,
-        "cacheCreation": 9892,
-        "cacheRead": 9901,
-        "output": 58,
-        "total": 19854
+        "input": 10890,
+        "cacheCreation": 9912,
+        "cacheRead": 12025,
+        "output": 310,
+        "total": 33137
       },
       "primaryUsage": {
         "input": 3,
-        "cacheCreation": 9892,
-        "cacheRead": 9901,
-        "output": 58
+        "cacheCreation": 9912,
+        "cacheRead": 12025,
+        "output": 61
       },
-      "costUsd": 0.0632013
+      "costUsd": 0.0652167
     },
     {
       "pair": "swr-source",
       "split": "development",
       "commit": "9ed1240a4cf799e316a793c22c6800cc6482d389",
-      "chunks": 3721,
+      "chunks": 3798,
       "corpus": {
-        "indexedFiles": 283,
+        "indexedFiles": 284,
         "excludedByReason": {
-          "generatedOrDependency": 4,
-          "secretContent": 1
+          "generatedOrDependency": 4
         },
         "relevantMissing": []
       },
       "arm": "A-control-blind",
       "pass": "single",
       "status": "OK",
-      "wallMs": 8272,
-      "apiDurationMs": 1520,
-      "firstRelevantFileRank": 4,
+      "wallMs": 8471,
+      "apiDurationMs": 1679,
+      "firstRelevantFileRank": 5,
       "hitAt1": false,
       "hitAt5": true,
-      "reciprocalRank": 0.25,
-      "reciprocalRankAt5": 0.25,
+      "reciprocalRank": 0.2,
+      "reciprocalRankAt5": 0.2,
       "top5": [
         "src/_internal/index.ts",
         "src/index/index.ts",
+        "src/mutation/types.ts",
         "src/_internal/types.ts",
-        "src/infinite/types.ts",
-        "test/type/fetcher.ts"
+        "src/infinite/types.ts"
       ],
-      "answer": "{\"files\":[\"file-197.ts\",\"file-054.ts\",\"file-078.ts\",\"file-260.ts\",\"file-156.ts\"]}",
-      "fileCount": 283,
-      "promptChars": 12961,
-      "promptSha256": "0a4bd7cbfa7f93089b7bf1f03f850ceef68c39333f1d4cb5402a4669f68d7fcb",
+      "answer": "{\"files\":[\"file-198.ts\",\"file-054.ts\",\"file-087.ts\",\"file-078.ts\",\"file-261.ts\"]}",
+      "fileCount": 284,
+      "promptChars": 12992,
+      "promptSha256": "4b5267629a07711f237a7cc2b4c3ba513be3d2dceb6dcffe7e7c74a27c0f63a7",
       "model": "claude-sonnet-4-6",
       "models": [
         "claude-sonnet-4-6"
@@ -896,34 +861,71 @@
       "stopReason": "end_turn",
       "tokens": {
         "input": 3,
-        "cacheCreation": 7500,
+        "cacheCreation": 7513,
         "cacheRead": 12025,
         "output": 38,
-        "total": 19566
+        "total": 19579
       },
       "primaryUsage": {
         "input": 3,
-        "cacheCreation": 7500,
+        "cacheCreation": 7513,
         "cacheRead": 12025,
         "output": 38
       },
-      "costUsd": 0.049186499999999994
+      "costUsd": 0.0492645
     },
     {
       "pair": "swr-source",
       "split": "development",
       "commit": "9ed1240a4cf799e316a793c22c6800cc6482d389",
-      "chunks": 3721,
+      "chunks": 3798,
       "corpus": {
-        "indexedFiles": 283,
+        "indexedFiles": 284,
         "excludedByReason": {
-          "generatedOrDependency": 4,
-          "secretContent": 1
+          "generatedOrDependency": 4
         },
         "relevantMissing": []
       },
       "arm": "B-lexical",
       "pass": "cold",
+      "status": "OK",
+      "wallMs": 177,
+      "candidates": 30,
+      "firstRelevantFileRank": 10,
+      "hitAt1": false,
+      "hitAt5": false,
+      "reciprocalRank": 0.1,
+      "reciprocalRankAt5": 0,
+      "top5": [
+        "test/e2e/promise-scenarios.test.ts",
+        "src/_internal/types.ts",
+        "README.md",
+        "test/e2e/site/app/rsc-unstable-preload-conditional/page.tsx",
+        ".github/CONTRIBUTING.md"
+      ],
+      "chunkFirstRelevantRank": 16,
+      "calls": {
+        "embedCalls": 0,
+        "embedTexts": 0,
+        "rerankCalls": 0,
+        "rerankDocs": 0
+      },
+      "cacheLookups": null
+    },
+    {
+      "pair": "swr-source",
+      "split": "development",
+      "commit": "9ed1240a4cf799e316a793c22c6800cc6482d389",
+      "chunks": 3798,
+      "corpus": {
+        "indexedFiles": 284,
+        "excludedByReason": {
+          "generatedOrDependency": 4
+        },
+        "relevantMissing": []
+      },
+      "arm": "B-lexical",
+      "pass": "warm",
       "status": "OK",
       "wallMs": 147,
       "candidates": 30,
@@ -946,45 +948,6 @@
         "rerankCalls": 0,
         "rerankDocs": 0
       },
-      "cacheLookups": null
-    },
-    {
-      "pair": "swr-source",
-      "split": "development",
-      "commit": "9ed1240a4cf799e316a793c22c6800cc6482d389",
-      "chunks": 3721,
-      "corpus": {
-        "indexedFiles": 283,
-        "excludedByReason": {
-          "generatedOrDependency": 4,
-          "secretContent": 1
-        },
-        "relevantMissing": []
-      },
-      "arm": "B-lexical",
-      "pass": "warm",
-      "status": "OK",
-      "wallMs": 150,
-      "candidates": 30,
-      "firstRelevantFileRank": 10,
-      "hitAt1": false,
-      "hitAt5": false,
-      "reciprocalRank": 0.1,
-      "reciprocalRankAt5": 0,
-      "top5": [
-        "test/e2e/promise-scenarios.test.ts",
-        "src/_internal/types.ts",
-        "README.md",
-        "test/e2e/site/app/rsc-unstable-preload-conditional/page.tsx",
-        ".github/CONTRIBUTING.md"
-      ],
-      "chunkFirstRelevantRank": 16,
-      "calls": {
-        "embedCalls": 0,
-        "embedTexts": 0,
-        "rerankCalls": 0,
-        "rerankDocs": 0
-      },
       "cacheLookups": null,
       "sameRankingAsCold": true
     },
@@ -992,19 +955,18 @@
       "pair": "swr-source",
       "split": "development",
       "commit": "9ed1240a4cf799e316a793c22c6800cc6482d389",
-      "chunks": 3721,
+      "chunks": 3798,
       "corpus": {
-        "indexedFiles": 283,
+        "indexedFiles": 284,
         "excludedByReason": {
-          "generatedOrDependency": 4,
-          "secretContent": 1
+          "generatedOrDependency": 4
         },
         "relevantMissing": []
       },
       "arm": "C-sie-full",
       "pass": "cold",
       "status": "OK",
-      "wallMs": 116003,
+      "wallMs": 128614,
       "candidates": 54,
       "firstRelevantFileRank": 3,
       "hitAt1": false,
@@ -1021,32 +983,31 @@
       "chunkFirstRelevantRank": 3,
       "calls": {
         "embedCalls": 2,
-        "embedTexts": 3722,
+        "embedTexts": 3799,
         "rerankCalls": 1,
         "rerankDocs": 20
       },
       "cacheLookups": {
         "hits": 0,
-        "misses": 3722
+        "misses": 3799
       }
     },
     {
       "pair": "swr-source",
       "split": "development",
       "commit": "9ed1240a4cf799e316a793c22c6800cc6482d389",
-      "chunks": 3721,
+      "chunks": 3798,
       "corpus": {
-        "indexedFiles": 283,
+        "indexedFiles": 284,
         "excludedByReason": {
-          "generatedOrDependency": 4,
-          "secretContent": 1
+          "generatedOrDependency": 4
         },
         "relevantMissing": []
       },
       "arm": "C-sie-full",
       "pass": "warm",
       "status": "OK",
-      "wallMs": 2122,
+      "wallMs": 2458,
       "candidates": 54,
       "firstRelevantFileRank": 3,
       "hitAt1": false,
@@ -1063,12 +1024,12 @@
       "chunkFirstRelevantRank": 3,
       "calls": {
         "embedCalls": 2,
-        "embedTexts": 3722,
+        "embedTexts": 3799,
         "rerankCalls": 1,
         "rerankDocs": 20
       },
       "cacheLookups": {
-        "hits": 3722,
+        "hits": 3799,
         "misses": 0
       },
       "sameRankingAsCold": true
@@ -1088,8 +1049,8 @@
       "arm": "A-frontier-only",
       "pass": "single",
       "status": "OK",
-      "wallMs": 8372,
-      "apiDurationMs": 1700,
+      "wallMs": 8303,
+      "apiDurationMs": 1556,
       "firstRelevantFileRank": 1,
       "hitAt1": true,
       "hitAt5": true,
@@ -1099,10 +1060,10 @@
         "src/cache.js",
         "test/stale.test.js",
         "src/storage/memory.js",
-        "src/storage/index.js",
+        "src/util.js",
         "test/cache.test.js"
       ],
-      "answer": "{\"files\":[\"src/cache.js\",\"test/stale.test.js\",\"src/storage/memory.js\",\"src/storage/index.js\",\"test/cache.test.js\"]}",
+      "answer": "{\"files\":[\"src/cache.js\",\"test/stale.test.js\",\"src/storage/memory.js\",\"src/util.js\",\"test/cache.test.js\"]}",
       "fileCount": 38,
       "promptChars": 2821,
       "promptSha256": "4f477709e0b31caebc0e6c840ef5274b44eb7a102877b8f40eccf8ae7fc1357b",
@@ -1114,18 +1075,18 @@
       "stopReason": "end_turn",
       "tokens": {
         "input": 3,
-        "cacheCreation": 3636,
+        "cacheCreation": 3637,
         "cacheRead": 12025,
-        "output": 47,
-        "total": 15711
+        "output": 45,
+        "total": 15710
       },
       "primaryUsage": {
         "input": 3,
-        "cacheCreation": 3636,
+        "cacheCreation": 3637,
         "cacheRead": 12025,
-        "output": 47
+        "output": 45
       },
-      "costUsd": 0.026137499999999998
+      "costUsd": 0.0261135
     },
     {
       "pair": "async-cache-dedupe-source",
@@ -1142,8 +1103,8 @@
       "arm": "A-control-blind",
       "pass": "single",
       "status": "OK",
-      "wallMs": 8137,
-      "apiDurationMs": 1437,
+      "wallMs": 8924,
+      "apiDurationMs": 4520,
       "firstRelevantFileRank": null,
       "hitAt1": false,
       "hitAt5": false,
@@ -1154,32 +1115,33 @@
         "index.test-d.ts",
         "test/browser/fixtures/esbuild.browser.config.mjs",
         "test/browser/fixtures/vite.browser.config.mjs",
-        "test/browser/fixtures/rollup.browser.config.mjs"
+        "examples/basic.mjs"
       ],
-      "answer": "{\"files\":[\"file-030.mjs\",\"file-014.ts\",\"file-033.mjs\",\"file-021.mjs\",\"file-020.mjs\"]}",
+      "answer": "{\"files\":[\"file-030.mjs\",\"file-014.ts\",\"file-033.mjs\",\"file-021.mjs\",\"file-026.mjs\"]}",
       "fileCount": 38,
       "promptChars": 2351,
       "promptSha256": "e94ad6e90f6cfe346d46936963c69e918a319dcf07aa69d17c1d921d850d94ff",
       "model": "claude-sonnet-4-6",
       "models": [
+        "claude-haiku-5-5",
         "claude-sonnet-4-6"
       ],
       "numTurns": 1,
       "stopReason": "end_turn",
       "tokens": {
-        "input": 3,
-        "cacheCreation": 3528,
+        "input": 2095,
+        "cacheCreation": 3529,
         "cacheRead": 12025,
-        "output": 42,
-        "total": 15598
+        "output": 288,
+        "total": 17937
       },
       "primaryUsage": {
         "input": 3,
-        "cacheCreation": 3528,
+        "cacheCreation": 3529,
         "cacheRead": 12025,
         "output": 42
       },
-      "costUsd": 0.0254145
+      "costUsd": 0.0257527
     },
     {
       "pair": "async-cache-dedupe-source",
@@ -1196,7 +1158,7 @@
       "arm": "B-lexical",
       "pass": "cold",
       "status": "OK",
-      "wallMs": 54,
+      "wallMs": 55,
       "candidates": 30,
       "firstRelevantFileRank": 4,
       "hitAt1": false,
@@ -1234,7 +1196,7 @@
       "arm": "B-lexical",
       "pass": "warm",
       "status": "OK",
-      "wallMs": 44,
+      "wallMs": 47,
       "candidates": 30,
       "firstRelevantFileRank": 4,
       "hitAt1": false,
@@ -1273,7 +1235,7 @@
       "arm": "C-sie-full",
       "pass": "cold",
       "status": "OK",
-      "wallMs": 33887,
+      "wallMs": 36543,
       "candidates": 57,
       "firstRelevantFileRank": 2,
       "hitAt1": false,
@@ -1314,7 +1276,7 @@
       "arm": "C-sie-full",
       "pass": "warm",
       "status": "OK",
-      "wallMs": 2291,
+      "wallMs": 2621,
       "candidates": 57,
       "firstRelevantFileRank": 2,
       "hitAt1": false,
@@ -1506,6 +1468,22 @@
           "bytes": 11557,
           "sha256": "5ebdf3c21831e05f7ebafddd7230b9bc68bed01568dabc5ee072e7750c51e48e",
           "tracked": true
+        },
+        {
+          "path": "fixtures/transfer/stale-completion.md",
+          "exists": true,
+          "type": "file",
+          "bytes": 7342,
+          "sha256": "92c6c73eafdd72aae2cb5ad3d0767d50224189f1c3453f4cfdcbc97b1e62ad41",
+          "tracked": true
+        },
+        {
+          "path": "fixtures/transfer/stale-completion-target/replay.ts",
+          "exists": true,
+          "type": "file",
+          "bytes": 2822,
+          "sha256": "87a061f79e9c90a7753633362913bdeb467c6e62b61bbee5347d50bb0426749f",
+          "tracked": true
         }
       ]
     },
@@ -1556,11 +1534,57 @@
           "tracked": true
         },
         {
+          "path": "fixtures/cases/async-deduplication/repair/README.md",
+          "exists": true,
+          "type": "file",
+          "bytes": 5059,
+          "sha256": "4a8c3eea974ffbdb6eb5733290274a7185f8e3e5d5d17352ec4d66c1c51f65bd",
+          "tracked": true
+        },
+        {
+          "path": "fixtures/cases/async-deduplication/repair/evidence.json",
+          "exists": true,
+          "type": "file",
+          "bytes": 2370,
+          "sha256": "d3ebeba18bff6e73b973f43d8ffb3cc43503b7ca9e01b97e2715b05be310fdce",
+          "tracked": true,
+          "beforeStatusCounts": {
+            "FAIL": 3
+          },
+          "afterStatusCounts": {
+            "PASS": 3
+          }
+        },
+        {
           "path": "fixtures/cases/async-deduplication/repair/repair.patch",
           "exists": true,
           "type": "file",
           "bytes": 1143,
           "sha256": "81e89a64f0238a2bbd1099a651c0722175372afb71cc2de33082525db6a92e1c",
+          "tracked": true
+        },
+        {
+          "path": "fixtures/cases/async-deduplication/repair/verify-repair.ts",
+          "exists": true,
+          "type": "file",
+          "bytes": 6072,
+          "sha256": "a4ac506eeb84b7261ef0db686421be2742e076bf8986676c6c30265e7f7001f9",
+          "tracked": true
+        },
+        {
+          "path": "fixtures/transfer/async-deduplication.md",
+          "exists": true,
+          "type": "file",
+          "bytes": 6472,
+          "sha256": "318bf721ee7580e71da76e6c782308bcaeef5a781b9fe64d893d3622889b267c",
+          "tracked": true
+        },
+        {
+          "path": "fixtures/transfer/stale-refresh-target/replay.ts",
+          "exists": true,
+          "type": "file",
+          "bytes": 2974,
+          "sha256": "f45f990753dc9a03257d2b6fbae085d47d3d4cb72bd974208841c2e10f54edd6",
           "tracked": true
         }
       ]
