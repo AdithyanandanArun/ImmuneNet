@@ -27,3 +27,19 @@ export function compatibleFixMechanism(query: BugSummary) {
     return candidate === undefined || candidate === mechanism;
   };
 }
+
+function describesRefreshCoalescing({ symptom, rootCause, resolution }: BugSummary & { resolution: string }) {
+  return identifiedFailure({ symptom, rootCause }) === "repeated-work" &&
+    /\bbackground\b/i.test(`${symptom} ${rootCause ?? ""}`) &&
+    /\b(?:in[- ]flight|pending|unsettled)\b/i.test(resolution) &&
+    /\b(?:per[- ]\w+|keyed by)\b/i.test(resolution) &&
+    /\b(?:map|registry)\b/i.test(resolution) &&
+    /\b(?:finally|settles?|completion)\b/i.test(resolution);
+}
+
+export function sameKnownResolution(
+  left: BugSummary & { resolution: string },
+  right: BugSummary & { resolution: string },
+) {
+  return describesRefreshCoalescing(left) && describesRefreshCoalescing(right);
+}

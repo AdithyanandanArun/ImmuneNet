@@ -9,6 +9,7 @@ import {
   type FixSearchInference,
   type SearchableFix,
 } from "../src/fix-search.ts";
+import { sameKnownResolution } from "../src/fix-mechanism.ts";
 import type { SavedFix } from "../src/fix-store.ts";
 
 const baseFix: SavedFix = {
@@ -577,4 +578,20 @@ test("lexical recall still recovers cross-project duplicate work below the dense
   assert.equal(result.candidates[0]?.denseRank, null);
   assert.equal(result.candidates[0]?.lexicalRank, 1);
   assert.equal(result.search.reranked, true);
+});
+
+test("scoped refresh coalescing resolutions deduplicate across projects while a different remedy remains distinct", () => {
+  const first = {
+    symptom: "Repeated stale reads cause duplicate background loader invocations.",
+    resolution: "Track each in-flight refresh in a per-key map. Remove it in finally if it still matches.",
+  };
+  const second = {
+    symptom: "Each concurrent call during the grace window launches another background snapshot fetch.",
+    resolution: "Keep the pending reload in a per-environment map and delete its entry when the promise settles.",
+  };
+  assert.equal(sameKnownResolution(first, second), true);
+  assert.equal(sameKnownResolution(first, { ...second, resolution: "Refresh on a single scheduler instead of starting work on reads." }), false);
+  assert.equal(sameKnownResolution(first, {
+    ...second, symptom: "An invalidated entry is repopulated when the pending request completes.",
+  }), false);
 });

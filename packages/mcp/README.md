@@ -25,7 +25,7 @@ Search combines SQLite full-text and SIE dense ranking. It embeds only the query
 Search and duplicate detection exclude clear conflicts between repeated asynchronous work and an obsolete completion writing after invalidation. Describe the observed failure in `symptom` and put supporting details in `context`. The guard applies when both summaries identify a failure mechanism.
 
 - `search_fixes` returns up to three candidates, `NO_MATCH`, or `SEARCH_UNAVAILABLE`. Compare symptoms and root causes and verify the fix in your repository.
-- `save_fix` accepts the title, symptom, context, optional root cause, resolution, and a passing check. Exact retries return the same ID. A near duplicate returns `SIMILAR_EXISTS`. Supply `supersedesId` to save a materially different resolution to that same failure. During an inference outage, the fix is saved with `semanticDedupe: "UNAVAILABLE"`.
+- `save_fix` accepts the title, symptom, context, optional root cause, resolution, and a passing check. Exact retries return the same ID. A near duplicate returns `SIMILAR_EXISTS`. Background refresh fixes with the same scoped in-flight tracking and cleanup are also detected across projects. This check reads resolution text locally. Supply `supersedesId` to save a materially different resolution to that same failure. During an inference outage, the fix is saved with `semanticDedupe: "UNAVAILABLE"`.
 - `report_fix_outcome` records `helped` or `failed` after a local check. A retry can reuse the same `outcomeId` UUID. Feedback informs ranking and remains agent-reported.
 - `list_fixes` lists recent records, with optional retired entries. Use `retire_fix` with an ID and reason to remove an outdated fix from recommendations.
 
