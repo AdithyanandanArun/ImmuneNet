@@ -1,5 +1,6 @@
 import { reciprocalRankFusion } from "@immunenet/engine";
 import type { InferenceClient } from "@immunenet/inference";
+import { compatibleFixMechanism } from "./fix-mechanism.ts";
 import type { FixInput, SavedFix } from "./fix-store.ts";
 
 export const DEFAULT_MIN_SIMILARITY = 0.50;
@@ -39,7 +40,7 @@ export function cosineSimilarity(left: Float32Array, right: Float32Array): numbe
 
 export async function searchSavedFixes(
   query: { symptom: string; context?: string; rootCause?: string },
-  fixes: readonly SavedFix[],
+  savedFixes: readonly SavedFix[],
   inference: FixSearchInference,
   options: SearchOptions = {},
 ) {
@@ -49,6 +50,7 @@ export async function searchSavedFixes(
     throw new Error("minSimilarity must be a finite number between 0 and 1");
   }
   if (!Number.isFinite(minRerankScore)) throw new Error("minRerankScore must be finite");
+  const fixes = savedFixes.filter(compatibleFixMechanism(query));
   if (!fixes.length) {
     return {
       status: "NO_MATCH",

@@ -527,3 +527,54 @@ test("outcome feedback ranks helped fixes above neutral and failed fixes without
     [helpedFix.id, neutralFix.id, failedFix.id],
   );
 });
+
+test("conflicting async failure mechanisms cannot be promoted by lexical, dense or rerank scores", async () => {
+  const duplicateRefresh = makeFix({
+    id: "duplicate-refresh",
+    title: "Coalesce background refreshes",
+    symptom: "Repeated stale reads invoke the loader on every read instead of deduplicating the pending refresh.",
+    context: "Cold loads already track in-flight promises.",
+    rootCause: "Background loader invocations were duplicated. Invalidation could also race with an earlier refresh settling and writing stale state.",
+  });
+  const lateWrite = makeFix({
+    id: "late-write",
+    title: "Discard obsolete load results",
+    symptom: "After a cache key is invalidated, its original pending request completes and repopulates the cache.",
+    context: "One initial snapshot request is still in flight.",
+  });
+  const vectors = new Map([
+    [lateWrite.symptom, Float32Array.of(1, 0)],
+    [fixDocument(duplicateRefresh), Float32Array.of(1, 0)],
+    [fixDocument(lateWrite), Float32Array.of(1, 0)],
+  ]);
+  const { driver, rerankCalls } = makeInference(vectors, new Map([
+    [duplicateRefresh.id, 5], [lateWrite.id, 1.2],
+  ]));
+  const query = { symptom: lateWrite.symptom };
+  const result = await searchSavedFixes(query, [duplicateRefresh, lateWrite], driver, {
+    lexicalIds: [duplicateRefresh.id, lateWrite.id],
+  });
+
+  assert.deepEqual(result.candidates.map(item => item.id), [lateWrite.id]);
+  assert.deepEqual(rerankCalls[0]?.docs.map(item => item.id), [lateWrite.id]);
+  const noMatch = await searchSavedFixes(query, [duplicateRefresh], driver, { lexicalIds: [duplicateRefresh.id] });
+  assert.equal(noMatch.status, "NO_MATCH");
+});
+
+test("lexical recall still recovers cross-project duplicate work below the dense cutoff", async () => {
+  const saved = makeFix({
+    id: "duplicate-refresh",
+    symptom: "Repeated stale reads invoke the loader on every read instead of deduplicating the pending refresh.",
+    rootCause: "Invalidating a key could also race with an earlier refresh settling and writing stale state.",
+  });
+  const query = { symptom: "FlagStore grace-window reads trigger a fetch on every concurrent call instead of one background reload per environment." };
+  const { driver } = makeInference(new Map([
+    [query.symptom, Float32Array.of(1, 0)],
+    [fixDocument(saved), Float32Array.of(0.49, 0.87)],
+  ]), new Map([[saved.id, 1.2]]));
+  const result = await searchSavedFixes(query, [saved], driver, { lexicalIds: [saved.id] });
+  assert.equal(result.candidates[0]?.id, saved.id);
+  assert.equal(result.candidates[0]?.denseRank, null);
+  assert.equal(result.candidates[0]?.lexicalRank, 1);
+  assert.equal(result.search.reranked, true);
+});

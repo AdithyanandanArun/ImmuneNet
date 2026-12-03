@@ -22,6 +22,7 @@ Set `SIE_BASE_URL` and `SIE_EMBED_MODEL` in your client's environment. For examp
 | `IMMUNENET_MIN_RERANK_SCORE` | Minimum raw reranker score. Defaults to 0.5. Tune it for your model's score scale. |
 
 Search combines SQLite full-text and SIE dense ranking. It embeds only the query after document vectors are cached for the configured model. A change of provider or model repopulates the cache on demand. Ranking sends summaries of symptoms, context, and root causes to SIE.
+Search and duplicate detection exclude clear conflicts between repeated asynchronous work and an obsolete completion writing after invalidation. Describe the observed failure in `symptom` and put supporting details in `context`. The guard applies when both summaries identify a failure mechanism.
 
 - `search_fixes` returns up to three candidates, `NO_MATCH`, or `SEARCH_UNAVAILABLE`. Compare symptoms and root causes and verify the fix in your repository.
 - `save_fix` accepts the title, symptom, context, optional root cause, resolution, and a passing check. Exact retries return the same ID. A near duplicate returns `SIMILAR_EXISTS`. Supply `supersedesId` to save a materially different resolution to that same failure. During an inference outage, the fix is saved with `semanticDedupe: "UNAVAILABLE"`.

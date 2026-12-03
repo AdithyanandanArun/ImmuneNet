@@ -6,6 +6,7 @@ import { digestJson } from "@immunenet/protocol";
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { DEFAULT_MIN_RERANK_SCORE, DEFAULT_MIN_SIMILARITY, fixDocument, normalized, searchSavedFixes, unitSimilarity } from "./fix-search.ts";
+import { compatibleFixMechanism } from "./fix-mechanism.ts";
 import { openFixStore, type FixInput } from "./fix-store.ts";
 import { configureFixSync, connectFixSync, fixId, fixInput, fixText } from "./fix-sync.ts";
 
@@ -129,10 +130,11 @@ export function registerFixTools(server: McpServer) {
       if (supersedesId && !active.get(supersedesId)) return result({ status: "NOT_FOUND", id: supersedesId }, true);
       const embedding = await indexForSave(fix, active);
       let similar: { existingId: string; similarity: number } | undefined;
+      const compatible = compatibleFixMechanism(fix);
       const saved = active.save(fix, embedding, () => {
         if (!embedding) return true;
         for (const row of active.list()) {
-          if (row.id === supersedesId) continue;
+          if (row.id === supersedesId || !compatible(row)) continue;
           const vector = active.getVector(row.id, embedding.model);
           if (vector?.length !== embedding.vector.length) continue;
           const similarity = unitSimilarity(vector, embedding.vector);
