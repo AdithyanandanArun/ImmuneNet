@@ -10,6 +10,7 @@ import { createInferenceClient, inspectEnvironment, loadInferenceConfig, Provide
 import { draftFromManifest, extractSourceClaims, importDraft, importSource, SourceUnavailableError } from "@immunenet/ingest";
 import { startMcpServer } from "@immunenet/mcp";
 import { digestJson, parseManifest } from "@immunenet/protocol";
+import { initMcpOnboarding, parseMcpClient } from "./init-mcp.ts";
 import { syncLocalRegistry } from "./registry.ts";
 import { evolvePlan, initLock, replayEvidence, verifyRepairPlan } from "./workflows.ts";
 
@@ -17,6 +18,8 @@ const help = `Usage: immunenet <command> [options]
 
   mcp                                         Start the fix memory MCP server over stdio
   init [--repo <path>] [--force]              Create an empty immunenet.lock.json
+  init --mcp [--repo <path>]                  Add fix memory MCP config and agent guidance
+       [--client claude|codex|cursor|all]
   doctor [--json]                             Check local tools and SIE configuration
   validate <manifest.json> [--json]            Validate a vaccine and print its digest
   import <github-url> [--extract] [--draft]    Read public source evidence or propose a draft as JSON
@@ -61,12 +64,28 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     case "init": {
+      const usage = "Usage: immunenet init [--repo <path>] [--force] or immunenet init --mcp [--repo <path>] [--client claude|codex|cursor|all]";
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { repo: { type: "string", default: "." }, force: { type: "boolean" } },
+        options: {
+          repo: { type: "string", default: "." },
+          force: { type: "boolean" },
+          mcp: { type: "boolean" },
+          client: { type: "string" },
+        },
       });
-      if (positionals.length !== 0) throw new Error("Usage: immunenet init [--repo <path>] [--force]");
+      if (positionals.length !== 0) throw new Error(usage);
+      if (values.mcp) {
+        if (values.force) throw new Error(usage);
+        const outcome = await initMcpOnboarding(values.repo, parseMcpClient(values.client));
+        console.log(JSON.stringify(outcome.output));
+        const conflicts = outcome.output.files.filter((file) => file.status === "conflict").length;
+        if (conflicts) console.error(`${conflicts} existing ImmuneNet setting(s) conflict and were left unchanged; review the reported files`);
+        process.exitCode = outcome.exitCode;
+        return;
+      }
+      if (values.client !== undefined) throw new Error(usage);
       console.log(JSON.stringify(await initLock(values.repo, Boolean(values.force))));
       return;
     }
