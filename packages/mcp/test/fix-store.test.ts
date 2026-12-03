@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -88,5 +89,45 @@ test("synchronized fixes observe retired state and outcome once across replayed 
     first.close();
     second.close();
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("rejection history and local records survive restart with bounded diagnostics", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "immunenet-fix-rejections-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "fixes.sqlite");
+  const first = openFixStore(path, true);
+  const { id } = first.save(fix);
+  const rejectedIds = Array.from({ length: 12 }, () => randomUUID());
+  const acceptedId = randomUUID();
+  try {
+    const save = first.pending()[0]!;
+    first.reject(save.eventId, 422, "FIX_DIGEST_MISMATCH");
+    first.mutate({ type: "outcome", id, outcome: "helped" }, acceptedId);
+    for (const eventId of rejectedIds) {
+      assert.equal(first.mutate({ type: "outcome", id, outcome: "helped" }, eventId), "RECORDED");
+      first.reject(eventId, 409, "EVENT_CONFLICT");
+      first.reject(eventId, 409, "EVENT_CONFLICT");
+    }
+    first.mutate({ type: "retire", id, reason: "Outdated" });
+    const retirement = first.pending().find(event => event.type === "retire")!;
+    first.reject(retirement.eventId, 404, "FIX_NOT_FOUND");
+  } finally {
+    first.close();
+  }
+
+  const reopened = openFixStore(path, true);
+  try {
+    assert.deepEqual(reopened.pending().map(event => event.eventId), [acceptedId]);
+    const history = reopened.rejections();
+    assert.equal(history.count, 14);
+    assert.equal(history.events.length, 10);
+    assert.equal(history.events[0]?.type, "retire");
+    assert.equal(history.events[1]?.eventId, rejectedIds.at(-1));
+    assert.equal(reopened.get(id)?.helpedCount, 1);
+    assert.equal(reopened.get(id)?.retiredReason, "Outdated");
+    assert.equal(reopened.mutate({ type: "outcome", id, outcome: "helped" }, rejectedIds[0]), "REJECTED_EVENT_ID");
+  } finally {
+    reopened.close();
   }
 });

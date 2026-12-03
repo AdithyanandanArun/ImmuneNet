@@ -37,9 +37,23 @@ function describesRefreshCoalescing({ symptom, rootCause, resolution }: BugSumma
     /\b(?:finally|settles?|completion)\b/i.test(resolution);
 }
 
-export function sameKnownResolution(
+// These safeguards change which requests run or which results may be published.
+const refreshSafeguards = [
+  /\b(?:deadlines?|time[- ]?outs?|abort\w*|cancel\w*|invalidat\w*|expir\w*|generation\w*)\b/i,
+  /\b(?:back[- ]?off|throttl\w*|(?:rate|concurrency|refresh)[- ]limit(?:s|ing|ed)?|limit(?:s|ing)? concurrent)\b/i,
+  /\b(?:retr(?:y|ies|ying) (?:automatically|after|up to|failed)|(?:automatic|bounded|(?:max(?:imum)? )?\d+) retr(?:y|ies))\b/i,
+  /\b(?:discard|drop|ignore|reject)\w* (?:\w+ ){0,3}(?:stale|late|obsolete)\b/i,
+];
+
+export function compareKnownResolutions(
   left: BugSummary & { resolution: string },
   right: BugSummary & { resolution: string },
 ) {
-  return describesRefreshCoalescing(left) && describesRefreshCoalescing(right);
+  if (!describesRefreshCoalescing(left) || !describesRefreshCoalescing(right)) return undefined;
+  const normalize = (text: string) => text.trim().replace(/\s+/g, " ");
+  if (normalize(left.resolution) === normalize(right.resolution)) return "equivalent";
+  if (refreshSafeguards.some(pattern => pattern.test(left.resolution) || pattern.test(right.resolution))) {
+    return "distinct";
+  }
+  return "equivalent";
 }

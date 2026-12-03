@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { digestJson } from "@immunenet/protocol";
+import { digestJson, fixEventIdPattern, maxFixSequence } from "@immunenet/protocol";
 import * as z from "zod/v4";
 import type { FixStore } from "./fix-store.ts";
 
@@ -14,19 +14,34 @@ export const fixInput = z.strictObject({
   verification: z.strictObject({ check: fixText(500), outcome: z.literal("passed") }),
 });
 
-const eventBase = { eventId: z.uuid().toLowerCase(), id: fixId };
+const wireEventId = z.string().regex(fixEventIdPattern);
+export const fixOutcomeId = z.string().toLowerCase().pipe(wireEventId);
+const eventBase = { eventId: wireEventId, id: fixId };
 const eventSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...eventBase, type: z.literal("save"), createdAt: z.iso.datetime(), fix: fixInput }),
   z.strictObject({ ...eventBase, type: z.literal("outcome"), outcome: z.enum(["helped", "failed"]) }),
   z.strictObject({ ...eventBase, type: z.literal("retire"), reason: fixText(500) }),
 ]);
-const cursorSchema = z.string().regex(/^(0|[1-9][0-9]{0,18})$/);
-const ackSchema = z.strictObject({ eventId: z.uuid(), sequence: cursorSchema, duplicate: z.boolean() });
+const cursorSchema = z.string().regex(/^(0|[1-9][0-9]{0,18})$/).pipe(z.string().refine(cursor => BigInt(cursor) <= maxFixSequence));
+const ackSchema = z.strictObject({ eventId: wireEventId, sequence: cursorSchema, duplicate: z.boolean() });
 const pageSchema = z.strictObject({
   items: z.array(eventSchema).max(100),
   nextCursor: cursorSchema,
   hasMore: z.boolean(),
 });
+
+async function terminalRejection(response: Response) {
+  const codes = response.status === 422 ? ["INVALID_FIX_EVENT", "FIX_DIGEST_MISMATCH"]
+    : response.status === 409 ? ["EVENT_CONFLICT"]
+    : response.status === 404 ? ["FIX_NOT_FOUND"] : [];
+  if (!codes.length) {
+    await response.body?.cancel();
+    return undefined;
+  }
+  const body: unknown = await response.json().catch(() => undefined);
+  const code = (body as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && codes.includes(code) ? code : undefined;
+}
 
 export function configureFixSync(env: NodeJS.ProcessEnv = process.env) {
   const base = env.IMMUNENET_API_URL?.trim();
@@ -59,12 +74,16 @@ export function connectFixSync(config: NonNullable<ReturnType<typeof configureFi
         body: JSON.stringify(event),
       });
       if (!response.ok) {
-        await response.body?.cancel();
+        const code = await terminalRejection(response);
+        if (code) {
+          store.reject(event.eventId, response.status, code);
+          continue;
+        }
         pushedAll = false;
         break;
       }
       const ack = ackSchema.parse(await response.json());
-      if (ack.eventId !== event.eventId) return false;
+      if (ack.eventId !== event.eventId || ack.sequence === "0") return false;
       store.acknowledge(event.eventId);
     }
 
@@ -78,7 +97,8 @@ export function connectFixSync(config: NonNullable<ReturnType<typeof configureFi
         return false;
       }
       const page = pageSchema.parse(await response.json());
-      if ((page.items.length || page.hasMore) ? BigInt(page.nextCursor) <= BigInt(cursor) : page.nextCursor !== cursor) return false;
+      if (page.hasMore && !page.items.length) return false;
+      if (BigInt(page.nextCursor) !== BigInt(cursor) + BigInt(page.items.length)) return false;
       if (page.items.some(event => event.type === "save" && digestJson(event.fix) !== event.id)) return false;
       // Another MCP process may already have applied a later page to this database.
       store.applyPage(page.items, page.nextCursor);

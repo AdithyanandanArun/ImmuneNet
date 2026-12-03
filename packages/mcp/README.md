@@ -25,7 +25,7 @@ Search combines SQLite full-text and SIE dense ranking. It embeds only the query
 Search and duplicate detection exclude clear conflicts between repeated asynchronous work and an obsolete completion writing after invalidation. Describe the observed failure in `symptom` and put supporting details in `context`. The guard applies when both summaries identify a failure mechanism.
 
 - `search_fixes` returns up to three candidates, `NO_MATCH`, or `SEARCH_UNAVAILABLE`. Compare symptoms and root causes and verify the fix in your repository.
-- `save_fix` accepts the title, symptom, context, optional root cause, resolution, and a passing check. Exact retries return the same ID. A near duplicate returns `SIMILAR_EXISTS`. Background refresh fixes with the same scoped in-flight tracking and cleanup are also detected across projects. This check reads resolution text locally. Supply `supersedesId` to save a materially different resolution to that same failure. During an inference outage, the fix is saved with `semanticDedupe: "UNAVAILABLE"`.
+- `save_fix` accepts the title, symptom, context, optional root cause, resolution, and a passing check. Exact retries return the same ID. A near duplicate returns `SIMILAR_EXISTS`. Background refresh fixes with the same scoped in-flight tracking and cleanup are also detected across projects. This check reads resolution text locally. Recognized safeguards such as deadlines, cancellation, and invalidation keep distinct resolutions separate even if embeddings are similar. Supply `supersedesId` to bypass comparison with a specific older fix. Retire the older fix separately if it is obsolete. During an inference outage, the fix is saved with `semanticDedupe: "UNAVAILABLE"`.
 - `report_fix_outcome` records `helped` or `failed` after a local check. A retry can reuse the same `outcomeId` UUID. Feedback informs ranking and remains agent-reported.
 - `list_fixes` lists recent records, with optional retired entries. Use `retire_fix` with an ID and reason to remove an outdated fix from recommendations.
 
@@ -38,6 +38,19 @@ Enable `IMMUNENET_FIX_SYNC=1` on the API with migration `006_fix_sync.sql` appli
 Set `IMMUNENET_API_URL` to the server origin and `IMMUNENET_API_TOKEN` to that token. The client pushes queued changes and pulls team changes when it searches, lists, or records a fix. The authenticated feed carries fix summaries, feedback, and retirement events. SQLite handles retrieval and keeps a durable queue during an outage. Each API origin and token uses a separate SQLite file to isolate cached team records. Existing local-only libraries are separate. If you rotate a token, flush pending changes with the old token first if it is still valid.
 
 The API requires HTTPS outside loopback. It stores summaries as org-scoped PostgreSQL events. Vectors remain in each client's model-specific cache.
+
+When the API permanently rejects an event, the client archives it locally and continues sending the queue. `list_fixes` and `search_fixes` show the rejection count and up to ten recent event IDs and error codes. `sync` reports `REJECTED` once the queue catches up, or `PENDING` while retryable work remains. Rejected feedback is removed from local counts and can be resubmitted with a fresh UUID. Locally saved or retired records retain their local state. Authorization failures, rate limits, and temporary server errors leave events queued for retry.
+
+### Testing fix memory
+
+Run the MCP regression suite and the API integration test in a development checkout with Docker available.
+
+```sh
+node --test 'packages/mcp/test/*.test.ts'
+node --test apps/api/test/fix-sync.test.ts
+```
+
+The API test starts disposable Postgres, applies the production migrations, and runs two clients on a shared team plus a client in a separate team. Set `IMMUNENET_TEST_MCP_BIN` to an installed CLI executable to test the package, and set `IMMUNENET_TEST_SIE_URL` to a local SIE instance to include live retrieval.
 
 ## Optional regression checks
 

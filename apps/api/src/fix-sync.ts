@@ -1,15 +1,13 @@
 import type { Pool } from "pg";
-import { canonicalJson, digestJson } from "@immunenet/protocol";
+import { canonicalJson, digestJson, fixEventIdPattern, maxFixSequence } from "@immunenet/protocol";
 
 // Functional-bug fix memory. The server stores validated events as an append-only,
 // per-organization feed. Clients own embeddings, ranking, and local projections.
 export const fixFeedPageSize = 100;
 const maxEventBytes = 64 * 1024;
-const eventIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const timestampPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 const sequencePattern = /^(0|[1-9][0-9]{0,18})$/;
-const maxSequence = 9223372036854775807n;
 
 export class FixSyncError extends Error {
   readonly status: number;
@@ -93,7 +91,7 @@ function parseFix(input: unknown): FixContent {
 // and copies are rebuilt from allow-listed fields so nothing unvalidated reaches storage.
 export function parseFixEvent(input: unknown): FixEvent {
   const event = record(input, "Event");
-  if (typeof event.eventId !== "string" || !eventIdPattern.test(event.eventId)) invalid("eventId must be a lowercase UUID");
+  if (typeof event.eventId !== "string" || !fixEventIdPattern.test(event.eventId)) invalid("eventId must be a lowercase UUID");
   const eventId = event.eventId;
   let parsed: FixEvent;
   switch (event.type) {
@@ -126,7 +124,7 @@ export function parseFixEvent(input: unknown): FixEvent {
 
 export function parseFixCursor(value: string | null): string {
   const cursor = value ?? "0";
-  if (!sequencePattern.test(cursor) || BigInt(cursor) > maxSequence) {
+  if (!sequencePattern.test(cursor) || BigInt(cursor) > maxFixSequence) {
     throw new FixSyncError(422, "INVALID_CURSOR", "since must be a decimal sequence number");
   }
   return cursor;
@@ -158,7 +156,7 @@ export async function appendFixEvent(db: Pool, orgId: string, userId: string, ev
       if (!target.rowCount) throw new FixSyncError(404, "FIX_NOT_FOUND", "The fix was not found in this organization");
     }
     const next = BigInt(cursor?.last_sequence ?? "0") + 1n;
-    if (next > maxSequence) throw new FixSyncError(503, "FIX_FEED_EXHAUSTED", "The fix feed cannot accept more events");
+    if (next > maxFixSequence) throw new FixSyncError(503, "FIX_FEED_EXHAUSTED", "The fix feed cannot accept more events");
     const sequence = next.toString();
     await client.query(
       `INSERT INTO immunenet.fix_events(org_id,sequence,event_id,actor_id,event_type,fix_id,payload_digest,payload)

@@ -9,7 +9,7 @@ import {
   type FixSearchInference,
   type SearchableFix,
 } from "../src/fix-search.ts";
-import { sameKnownResolution } from "../src/fix-mechanism.ts";
+import { compareKnownResolutions } from "../src/fix-mechanism.ts";
 import type { SavedFix } from "../src/fix-store.ts";
 
 const baseFix: SavedFix = {
@@ -589,9 +589,9 @@ test("scoped refresh coalescing resolutions deduplicate across projects while a 
     symptom: "Each concurrent call during the grace window launches another background snapshot fetch.",
     resolution: "Keep the pending reload in a per-environment map and delete its entry when the promise settles.",
   };
-  assert.equal(sameKnownResolution(first, second), true);
-  assert.equal(sameKnownResolution(first, { ...second, resolution: "Refresh on a single scheduler instead of starting work on reads." }), false);
-  assert.equal(sameKnownResolution(first, {
+  assert.equal(compareKnownResolutions(first, second), "equivalent");
+  assert.equal(compareKnownResolutions(first, { ...second, resolution: "Refresh on a single scheduler instead of starting work on reads." }), undefined);
+  assert.equal(compareKnownResolutions(first, {
     ...second, symptom: "An invalidated entry is repopulated when the pending request completes.",
-  }), false);
+  }), undefined);
 });

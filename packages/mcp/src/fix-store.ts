@@ -70,6 +70,12 @@ export function openFixStore(path: string, sync = false) {
         event_id TEXT PRIMARY KEY,
         outbox TEXT
       );
+      CREATE TABLE IF NOT EXISTS fix_sync_rejections (
+        event_id TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        status INTEGER NOT NULL,
+        code TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS fix_sync_cursor (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         cursor TEXT NOT NULL
@@ -94,6 +100,9 @@ export function openFixStore(path: string, sync = false) {
   const writeVector = db.prepare("INSERT OR REPLACE INTO fix_vectors (fix_id, model, vector) VALUES (?, ?, ?)");
   const readEvent = db.prepare("SELECT event_id FROM fix_events WHERE event_id = ?");
   const addEvent = db.prepare("INSERT INTO fix_events(event_id, outbox) VALUES (?, ?)");
+  const queuedEvent = db.prepare("SELECT outbox FROM fix_events WHERE event_id = ? AND outbox IS NOT NULL");
+  const rejectedEvent = db.prepare("SELECT status, code FROM fix_sync_rejections WHERE event_id = ?");
+  const clearOutbox = db.prepare("UPDATE fix_events SET outbox = NULL WHERE event_id = ?");
 
   function savedFix(row: NonNullable<ReturnType<typeof selectOne.get>>): SavedFix {
     return {
@@ -134,6 +143,19 @@ export function openFixStore(path: string, sync = false) {
     }
     addEvent.run(event.eventId, enqueue ? JSON.stringify(event) : null);
     return true;
+  }
+
+  function rejectQueued(eventId: string, status: number, code: string) {
+    const payload = queuedEvent.get(eventId)?.outbox as string | undefined;
+    if (payload === undefined) return;
+    const event = JSON.parse(payload) as FixEvent;
+    // Feedback is provisional until delivery. Undo it so a corrected report counts once.
+    if (event.type === "outcome") {
+      db.prepare(`UPDATE fix_state SET helped = helped - ?, failed = failed - ? WHERE fix_id = ?`)
+        .run(Number(event.outcome === "helped"), Number(event.outcome === "failed"), event.id);
+    }
+    db.prepare("INSERT INTO fix_sync_rejections VALUES (?, ?, ?, ?)").run(eventId, payload, status, code);
+    db.prepare("DELETE FROM fix_events WHERE event_id = ?").run(eventId);
   }
 
   type SaveResult = { id: string; alreadySaved: boolean };
@@ -180,6 +202,7 @@ export function openFixStore(path: string, sync = false) {
       return transaction(() => {
         const row = selectOne.get(change.id);
         if (!row) return "NOT_FOUND";
+        if (rejectedEvent.get(eventId)) return "REJECTED_EVENT_ID";
         if (readEvent.get(eventId) || (change.type === "retire" && row.retired_reason)) return "ALREADY_RECORDED";
         apply({ ...change, eventId }, sync);
         return change.type === "retire" ? "RETIRED" : "RECORDED";
@@ -192,7 +215,17 @@ export function openFixStore(path: string, sync = false) {
       transaction(() => {
         const current = db.prepare("SELECT cursor FROM fix_sync_cursor WHERE singleton = 1").get()?.cursor;
         if (BigInt(current as string | undefined ?? "0") >= BigInt(cursor)) return;
-        for (const event of events) apply(event, false);
+        for (const event of events) {
+          const queued = queuedEvent.get(event.eventId)?.outbox as string | undefined;
+          if (queued !== undefined) {
+            if (digestJson(JSON.parse(queued)) === digestJson(event)) {
+              clearOutbox.run(event.eventId);
+            } else {
+              rejectQueued(event.eventId, 409, "EVENT_CONFLICT");
+            }
+          }
+          apply(event, false);
+        }
         db.prepare(`INSERT INTO fix_sync_cursor VALUES (1, ?)
           ON CONFLICT(singleton) DO UPDATE SET cursor = excluded.cursor`).run(cursor);
       });
@@ -202,7 +235,19 @@ export function openFixStore(path: string, sync = false) {
         .all().map(row => JSON.parse(row.outbox as string) as FixEvent);
     },
     acknowledge(eventId: string) {
-      db.prepare("UPDATE fix_events SET outbox = NULL WHERE event_id = ?").run(eventId);
+      clearOutbox.run(eventId);
+    },
+    reject(eventId: string, status: number, code: string) {
+      transaction(() => rejectQueued(eventId, status, code));
+    },
+    rejections() {
+      const count = Number(db.prepare("SELECT count(*) AS count FROM fix_sync_rejections").get()?.count);
+      const events = db.prepare("SELECT event_id, payload, status, code FROM fix_sync_rejections ORDER BY rowid DESC LIMIT 10")
+        .all().map(row => {
+          const event = JSON.parse(row.payload as string) as FixEvent;
+          return { eventId: event.eventId, id: event.id, type: event.type, status: Number(row.status), code: String(row.code) };
+        });
+      return { count, events };
     },
     close() {
       db.close();

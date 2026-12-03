@@ -6,6 +6,10 @@ import type { Argument, Operation, Oracle, Step, VaccineManifest, ValueType } fr
 export { vaccineSchema } from "./schema.ts";
 export type { Argument, Operation, Oracle, Scalar, Step, VaccineManifest, ValueType } from "./schema.ts";
 
+// Sync event IDs use lowercase RFC UUIDs with a version and variant.
+export const fixEventIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const maxFixSequence = 9223372036854775807n;
+
 const validator = TypeCompiler.Compile(vaccineSchema);
 const settle: Operation = { name: "settle", args: [], returns: "void" };
 

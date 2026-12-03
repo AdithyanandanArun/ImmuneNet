@@ -6,9 +6,9 @@ import { digestJson } from "@immunenet/protocol";
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { DEFAULT_MIN_RERANK_SCORE, DEFAULT_MIN_SIMILARITY, fixDocument, normalized, searchSavedFixes, unitSimilarity } from "./fix-search.ts";
-import { compatibleFixMechanism, sameKnownResolution } from "./fix-mechanism.ts";
+import { compatibleFixMechanism, compareKnownResolutions } from "./fix-mechanism.ts";
 import { openFixStore, type FixInput } from "./fix-store.ts";
-import { configureFixSync, connectFixSync, fixId, fixInput, fixText } from "./fix-sync.ts";
+import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixText } from "./fix-sync.ts";
 
 export const fixInstructions = [
   "When debugging an ordinary software bug, call search_fixes with the observed symptom and relevant context before implementing a fix.",
@@ -48,6 +48,16 @@ export function registerFixTools(server: McpServer) {
     return store;
   }
 
+  async function syncState(active: ReturnType<typeof openFixStore>) {
+    if (!sync) return {};
+    const caughtUp = await sync.refresh();
+    const rejected = active.rejections();
+    return {
+      sync: caughtUp ? rejected.count ? "REJECTED" : "UP_TO_DATE" : "PENDING",
+      ...(rejected.count ? { syncRejections: rejected } : {}),
+    };
+  }
+
   function getInference() {
     if (!inference) {
       const config = loadInferenceConfig(process.env, { embedOnly: true });
@@ -84,10 +94,10 @@ export function registerFixTools(server: McpServer) {
     inputSchema: z.strictObject({ symptom: fixText(1200), context: fixText(600).optional(), rootCause: fixText(1200).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: true },
   }, async (query) => {
-    let active, fixes, syncStatus: { sync?: string } = {};
+    let active, fixes, syncStatus;
     try {
       active = getStore();
-      if (sync) syncStatus = { sync: await sync.refresh() ? "UP_TO_DATE" : "PENDING" };
+      syncStatus = await syncState(active);
       fixes = active.list();
     } catch {
       return result({ status: "SEARCH_UNAVAILABLE", code: "FIX_STORE_UNAVAILABLE" }, true);
@@ -121,24 +131,29 @@ export function registerFixTools(server: McpServer) {
     try {
       const active = getStore();
       const id = digestJson(fix);
+      if (supersedesId) {
+        await sync?.refresh();
+        if (!active.get(supersedesId)) return result({ status: "NOT_FOUND", id: supersedesId }, true);
+      }
       const known = active.get(id);
       if (known) {
-        void sync?.refresh();
+        if (!supersedesId) void sync?.refresh();
         return result({ id, status: "ALREADY_SAVED", ...(known.retiredReason ? { retired: true } : {}), verificationSource: "agent-reported" });
       }
-      if (sync) await sync.refresh();
-      if (supersedesId && !active.get(supersedesId)) return result({ status: "NOT_FOUND", id: supersedesId }, true);
+      if (!supersedesId) await sync?.refresh();
       const embedding = await indexForSave(fix, active);
       let similar: { existingId: string; similarity?: number; match?: "mechanism_and_resolution" } | undefined;
       const compatible = compatibleFixMechanism(fix);
       const saved = active.save(fix, embedding, () => {
         for (const row of active.list()) {
           if (row.id === supersedesId || !compatible(row)) continue;
+          const knownResolution = compareKnownResolutions(fix, row);
+          if (knownResolution === "distinct") continue;
           const vector = embedding && active.getVector(row.id, embedding.model);
           const similarity = embedding && vector?.length === embedding.vector.length
             ? unitSimilarity(vector, embedding.vector)
             : undefined;
-          if (sameKnownResolution(fix, row)) {
+          if (knownResolution === "equivalent") {
             similar = {
               existingId: row.id, match: "mechanism_and_resolution",
               ...(similarity !== undefined ? { similarity } : {}),
@@ -170,9 +185,9 @@ export function registerFixTools(server: McpServer) {
   }, async ({ includeRetired, limit = 20 }) => {
     try {
       const active = getStore();
-      const synced = sync && await sync.refresh();
+      const syncStatus = await syncState(active);
       const fixes = active.list(includeRetired).reverse();
-      return result({ fixes: fixes.slice(0, limit), total: fixes.length, ...(sync ? { sync: synced ? "UP_TO_DATE" : "PENDING" } : {}) });
+      return result({ fixes: fixes.slice(0, limit), total: fixes.length, ...syncStatus });
     } catch {
       return result({ code: "FIX_STORE_UNAVAILABLE" }, true);
     }
@@ -180,13 +195,13 @@ export function registerFixTools(server: McpServer) {
 
   server.registerTool("report_fix_outcome", {
     description: "Record whether trying a saved recommendation helped or failed its local functional check. Reuse outcomeId when retrying the same report.",
-    inputSchema: z.strictObject({ id: fixId, outcome: z.enum(["helped", "failed"]), outcomeId: z.uuid().toLowerCase().optional() }),
+    inputSchema: z.strictObject({ id: fixId, outcome: z.enum(["helped", "failed"]), outcomeId: fixOutcomeId.optional() }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, ({ outcomeId, ...change }) => {
     try {
       const status = getStore().mutate({ ...change, type: "outcome" }, outcomeId);
       void sync?.refresh();
-      return result({ status, id: change.id }, status === "NOT_FOUND");
+      return result({ status, id: change.id }, status === "NOT_FOUND" || status === "REJECTED_EVENT_ID");
     } catch {
       return result({ code: "FIX_STORE_UNAVAILABLE" }, true);
     }

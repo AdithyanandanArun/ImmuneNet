@@ -8,6 +8,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import pg from "pg";
 import { digestJson } from "@immunenet/protocol";
+import { fixInput } from "../../../packages/mcp/src/fix-sync.ts";
+import { verifyPackagedFixSync } from "../../../packages/mcp/test/packaged-fix-sync.ts";
 import { FixSyncError, parseFixCursor, parseFixEvent } from "../src/fix-sync.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -69,6 +71,9 @@ test("fix events are validated strictly without a database", () => {
   const outcome = { eventId, type: "outcome", id: parsed.type === "save" ? parsed.id : "", outcome: "helped" };
   assert.equal(parseFixEvent(outcome).type, "outcome");
   assertRejects({ ...outcome, outcome: "passed" }, "INVALID_FIX_EVENT");
+  for (const eventId of ["00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]) {
+    assertRejects({ ...outcome, eventId }, "INVALID_FIX_EVENT");
+  }
 
   const retire = { eventId, type: "retire", id: outcome.id, reason: "Superseded by the queue fix" };
   assert.equal(parseFixEvent(retire).type, "retire");
@@ -82,6 +87,29 @@ test("fix cursors are bounded decimal strings", () => {
   assert.equal(parseFixCursor("9223372036854775807"), "9223372036854775807");
   for (const value of ["-1", "01", "", "1.5", "9223372036854775808", "abc"]) {
     assert.throws(() => parseFixCursor(value), (error: unknown) => error instanceof FixSyncError && error.code === "INVALID_CURSOR", value);
+  }
+});
+
+test("MCP save limits agree with the API across fields and Unicode", async (t) => {
+  const limits = { title: 160, symptom: 1200, context: 600, rootCause: 1200, resolution: 2400, check: 500 };
+  for (const [field, limit] of Object.entries(limits)) {
+    await t.test(field, () => {
+      const build = (value: string) => field === "check"
+        ? fixOf("Cache error", { verification: { check: value, outcome: "passed" } })
+        : fixOf("Cache error", { [field]: value });
+      const eventId = randomUUID();
+      for (const value of ["é".repeat(limit), "🙂".repeat(limit / 2)]) {
+        const fix = build(value);
+        assert.deepEqual(fixInput.parse(fix), fix);
+        assert.deepEqual(parseFixEvent(saveOf(eventId, fix)), saveOf(eventId, fix));
+      }
+      const id = idOf(build("valid"));
+      for (const value of ["a".repeat(limit + 1), "", "   ", "\ud800", "\0"]) {
+        const fix = build(value);
+        assert.equal(fixInput.safeParse(fix).success, false);
+        assertRejects({ eventId, id, type: "save", fix, createdAt: "2026-12-03T10:00:00.000Z" }, "INVALID_FIX_EVENT");
+      }
+    });
   }
 });
 
@@ -289,6 +317,15 @@ test("fix sync feed uses migrations, scoped tokens, idempotency, and ordering on
     const bulkSeen = seen.slice(1);
     assert.deepEqual(bulkSeen, bulk.map((event) => event.eventId).sort((a, b) => Number(posted.get(a)) - Number(posted.get(b))));
     assert.equal(new Set(seen).size, seen.length);
+
+    const integrationOrg = (await owner.query("INSERT INTO immunenet.organizations(slug) VALUES($1) RETURNING id", [`mcp-${name}`])).rows[0]!.id;
+    const integrationTokens = [secret(), secret()] as const;
+    for (const [index, user] of [member, reviewer].entries()) {
+      await owner.query("INSERT INTO immunenet.memberships(org_id,user_id,role) VALUES($1,$2,'member')", [integrationOrg, user]);
+      await owner.query("INSERT INTO immunenet.api_tokens(token_hash,user_id,org_id,scopes) VALUES($1,$2,$3,$4)",
+        [hash(integrationTokens[index]!), user, integrationOrg, ["fixes:read", "fixes:write"]]);
+    }
+    await verifyPackagedFixSync(api, ...integrationTokens, tokens.orgB);
 
     // Append-only storage: even the owner cannot rewrite history through a trigger-protected row.
     await assert.rejects(owner.query("UPDATE immunenet.fix_events SET event_type='retire' WHERE sequence=1"), { code: "55000" });
