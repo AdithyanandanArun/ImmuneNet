@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -13,6 +12,7 @@ import { indexRepository } from "@immunenet/indexer";
 import { createInferenceClient, inspectEnvironment, loadInferenceConfig, ProviderError } from "@immunenet/inference";
 import { draftFromManifest, extractSourceClaims, importDraft, importSource, SourceUnavailableError } from "@immunenet/ingest";
 import { startMcpServer } from "@immunenet/mcp";
+import { configureFixSync } from "@immunenet/mcp/fix-sync";
 import { digestJson, parseManifest } from "@immunenet/protocol";
 import { initMcpOnboarding, inspectAgentConfig, parseMcpClient } from "./init-mcp.ts";
 import { syncLocalRegistry } from "./registry.ts";
@@ -71,27 +71,15 @@ type SyncState =
 
 const MCP_PROBE_TIMEOUT_MS = 2_000;
 
-// Mirrors configureFixSync in packages/mcp/src/fix-sync.ts, which is not reachable from this package's exports.
-// The namespace must match it, because it names the team-scoped fix database. The CLI test checks that parity.
 // Errors here are fixed messages: the token and URL are never interpolated into output.
 function fixSyncState(env: NodeJS.ProcessEnv): SyncState {
-  const base = env.IMMUNENET_API_URL?.trim();
-  const token = env.IMMUNENET_API_TOKEN?.trim();
-  if (!base && !token) return { state: "unset" };
-  if (!base || !token) return { state: "invalid", message: "Both IMMUNENET_API_URL and IMMUNENET_API_TOKEN are required" };
-  let endpoint: URL;
   try {
-    endpoint = new URL("/api/v1/fixes", base);
-  } catch {
-    return { state: "invalid", message: "IMMUNENET_API_URL must be an absolute URL" };
+    const configured = configureFixSync(env);
+    return configured ? { state: "ready", ...configured } : { state: "unset" };
+  } catch (error) {
+    if (error instanceof TypeError) return { state: "invalid", message: "IMMUNENET_API_URL must be an absolute URL" };
+    return { state: "invalid", message: error instanceof Error ? error.message : "Invalid fix sync configuration" };
   }
-  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
-  const supplied = new URL(base);
-  if (supplied.username || supplied.password || (endpoint.protocol !== "https:" && !(loopback && endpoint.protocol === "http:"))) {
-    return { state: "invalid", message: "Fix sync requires HTTPS or loopback HTTP, with the token supplied separately" };
-  }
-  const namespace = createHash("sha256").update(endpoint.href).update("\0").update(token).digest("hex").slice(0, 32);
-  return { state: "ready", endpoint, token, namespace };
 }
 
 async function probe(url: URL, headers: Record<string, string>): Promise<{ response: Response } | { error: string }> {
