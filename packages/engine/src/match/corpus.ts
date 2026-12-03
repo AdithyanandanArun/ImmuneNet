@@ -161,7 +161,9 @@ export async function matchVaccineToRepository(
   input: MatchVaccineToRepositoryInput,
 ): Promise<MatchResult> {
   const query = { id: vaccineKey(input.manifest), text: vaccineQuery(input.manifest) };
-  const limits = resolveMatchLimits(input.options?.limits);
+  // Local lexical scans can cover larger snapshots without increasing the SIE embedding budget.
+  const lexicalLimit = input.inference ? {} : { maxDocuments: 5_000 };
+  const limits = resolveMatchLimits({ ...lexicalLimit, ...input.options?.limits });
   const documents = buildCapabilityDocuments(input.snapshot, input.filters);
   const candidates = await rankDocuments(
     query,
