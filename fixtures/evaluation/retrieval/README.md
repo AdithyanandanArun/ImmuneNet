@@ -35,76 +35,62 @@ SIE warm passes and all 4 B-lexical warm passes).
 | Pair | Chunks | Cache lookups, cold (hit / miss) | Cache lookups, warm (hit / miss) |
 | --- | ---: | ---: | ---: |
 | p-queue-source | 820 | 0 / 821 | 821 / 0 |
-| qyu-transfer | 250 | 0 / 251 | 251 / 0 |
-| swr-source | 3,721 | 0 / 3,722 | 3,722 / 0 |
+| qyu-transfer | 291 | 0 / 292 | 292 / 0 |
+| swr-source | 3,798 | 0 / 3,799 | 3,799 / 0 |
 | async-cache-dedupe-source | 1,059 | 0 / 1,060 | 1,060 / 0 |
 
 The extra lookup per pair is the query text.
 
 ## Corpus coverage
 
-Qyu's labelled file, `src/QyuBase.ts`, is excluded by the indexer (`excludedByReason`: `secretContent`). The secret
-pattern in `packages/indexer/src/index.ts` is case-insensitive and matches TypeScript `private` class members, so
-`private whenEmptyDeferred: …` and similar lines trip it. That makes this a false positive, and it is out of scope for
-this change. Because the file never reaches ranking, every arm misses Qyu by construction. Its 0 says nothing about
-retrieval. The labels are unchanged.
-
-`results.json` records `corpus.relevantMissing` for every run. The `scorable` summary block covers the three pairs
-whose labels are all indexed (p-queue, swr, async-cache-dedupe). The swr snapshot also has one `secretContent`
-exclusion. That file is unlabelled, and I did not inspect it.
+All four frozen pairs now index their labelled relevant files (`corpus.relevantMissing: []` on every run). Earlier runs
+had `src/QyuBase.ts` (and one `swr` test file) falsely excluded as `secretContent` because the heuristic in
+`packages/indexer/src/index.ts` matched TypeScript `private` class modifiers and non-literal calls; commit `f6f9241`
+fixed that regex so every labelled file enters ranking. The frozen labels in `cases.json` were never changed.
 
 ## Quality (cold; warm reproduced the same rankings)
 
 | Arm | Retrieval | recall@1 | recall@5 | MRR |
 | --- | --- | --- | --- | --- |
-| B-lexical | BM25 only | 0/4 | 0/4 | 0.070 |
-| C-dense-norerank | BM25 + dense, reciprocal rank fusion | 0/4 | 1/4 | 0.153 |
-| C-full | BM25 + dense + SIE cross-encoder rerank of the top 20 | 0/4 | 2/4 | 0.221 |
+| B-lexical | BM25 only | 0/4 | 0/4 | 0.092 |
+| C-dense-norerank | BM25 + dense, reciprocal rank fusion | 0/4 | 1/4 | 0.178 |
+| C-full | BM25 + dense + SIE cross-encoder rerank of the top 20 | 0/4 | 2/4 | 0.263 |
 
-Scorable subset (three pairs, Qyu excluded):
-
-| Arm | recall@1 | recall@5 | MRR |
-| --- | --- | --- | --- |
-| B-lexical | 0/3 | 0/3 | 0.093 |
-| C-dense-norerank | 0/3 | 1/3 | 0.204 |
-| C-full | 0/3 | 2/3 | 0.295 |
-
-First relevant chunk rank per pair (B / dense / full): p-queue 8 / 16 / 19, swr 16 / 2 / 3,
-async-cache-dedupe 11 / 20 / 2. Qyu: not in the corpus. These ranks count chunks, so a file with several chunks
-occupies several ranks. The comparison uses file-level ranks.
+First relevant chunk rank per pair (B / dense / full): p-queue 8 / 16 / 19, Qyu (held-out) 11 / 10 / 6, swr 16 / 2 / 3,
+async-cache-dedupe 11 / 20 / 2. These ranks count chunks, so a file with several chunks occupies several ranks. The
+comparison in `fixtures/evaluation/comparison/` uses file-level ranks.
 
 ## Timing: cold vs warm (wall ms, single run per cell)
 
 | Arm | Cold total (4 pairs) | Warm total (4 pairs) | Texts sent to SIE for embedding (cold / warm) | Rerank docs (cold / warm) |
 | --- | ---: | ---: | ---: | ---: |
-| B-lexical | 242 | 222 | 0 / 0 | 0 / 0 |
-| C-dense-norerank | 182,751 | 300 | 5,854 / 0 | 0 / 0 |
-| C-full | 180,827 | 8,045 | 5,854 / 0 | 80 / 80 |
+| B-lexical | 212 | 229 | 0 / 0 | 0 / 0 |
+| C-dense-norerank | 184,873 | 368 | 5,972 / 0 | 0 / 0 |
+| C-full | 193,886 | 8,479 | 5,972 / 0 | 80 / 80 |
 
 Per pair (cold → warm, ms):
 
 | Pair | C-dense-norerank | C-full |
 | --- | ---: | ---: |
-| p-queue-source | 25,422 → 40 | 26,815 → 1,752 |
-| qyu-transfer | 8,631 → 14 | 7,943 → 1,663 |
-| swr-source | 113,905 → 193 | 115,864 → 2,331 |
-| async-cache-dedupe-source | 34,793 → 53 | 30,205 → 2,299 |
+| p-queue-source | 27,216 → 47 | 27,375 → 1,813 |
+| qyu-transfer | 9,715 → 15 | 11,602 → 1,836 |
+| swr-source | 114,795 → 232 | 122,461 → 2,319 |
+| async-cache-dedupe-source | 33,147 → 74 | 32,448 → 2,511 |
 
 Cold time is dominated by SIE embedding of every chunk on a fresh client. Warm time for C-full is the SIE rerank call
-alone (4 calls, 80 documents in total). Cold C-dense and cold C-full differ by 15% or less on every pair, so there is no
+alone (4 calls, 80 documents in total). Cold C-dense and cold C-full differ by under 20% on every pair, so there is no
 visible reuse of server-side embeddings across fresh clients.
 
 ## Caveats
 
-- Four pairs are too few for statistical claims. The table shows direction only. The held-out Qyu pair cannot test
-  retrieval for the reason given under "Corpus coverage", so only three pairs are scorable.
-- Reranking is mixed on the scorable pairs. It hurt p-queue (16 → 19), where the top results are README sections that
-  describe abort behaviour. It helped async-cache-dedupe (20 → 2) and left swr slightly worse (2 → 3).
+- Four pairs (three development, one held-out) are too few for statistical claims. The table shows direction only.
+- Reranking helped held-out Qyu (chunk rank 10 → 6) and async-cache-dedupe (20 → 2), left swr slightly worse (2 → 3),
+  and hurt p-queue (16 → 19), where top results are README sections describing abort behaviour.
 - Each cell is a single measurement with no repeats. Cold SIE times varied between runs of this harness (swr C-full
-  cold: 134 s, 136 s, 116 s across three runs), so treat differences under about 15% as noise.
+  cold: 116–136 s across runs), so treat differences under about 15% as noise.
 - SIE's internal caching is not directly controlled. The evidence that it is not reused across fresh clients is the
   near-equal cold C-dense and C-full times above, which is indirect.
-- SIE reports no usage. `budget` shows `settledCredits` 0 and 386 requests with unknown usage. That is 378 embedding
-  batch requests on the cold passes (189 per SIE arm) plus 8 rerank requests (cold and warm). Warm passes sent no
-  embedding requests. Cost is unknown.
+- SIE reports no usage. `budget` shows `settledCredits` 0 and 394 requests with unknown usage (386 embedding batch
+  requests on cold passes plus 8 rerank requests across cold and warm). Warm passes sent no embedding requests. Cost is
+  unknown.
 - The client does not cache rerank results, so warm C-full still makes one SIE rerank call per pair.
