@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import pg from "pg";
 import { canonicalJson, digestJson, parseManifest } from "@immunenet/protocol";
 import { RegistryInputError, registryQueries } from "./registry.ts";
+import { FixSyncError, appendFixEvent, parseFixEvent, readFixFeed } from "./fix-sync.ts";
 
 const database = process.env.IMMUNENET_DATABASE_URL;
 if (!database) throw new Error("Set IMMUNENET_DATABASE_URL to the registry database connection URL");
@@ -12,6 +13,8 @@ const port = Number(process.env.IMMUNENET_API_PORT ?? 4100);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid API port");
 // Write routes are opt-in. A read-only deployment (for example the public registry view) needs no signing key.
 const writesEnabled = process.env.IMMUNENET_API_WRITES === "1";
+// Fix sync is independent of registry publication: it needs no signing key and ignores IMMUNENET_API_WRITES.
+const fixSyncEnabled = process.env.IMMUNENET_FIX_SYNC === "1";
 const signingPath = process.env.IMMUNENET_REGISTRY_SIGNING_KEY_FILE;
 if (writesEnabled && !signingPath) throw new Error("IMMUNENET_API_WRITES=1 requires IMMUNENET_REGISTRY_SIGNING_KEY_FILE");
 const privateKey = writesEnabled ? createPrivateKey(readFileSync(signingPath!)) : undefined!;
@@ -32,7 +35,8 @@ class HttpError extends Error {
 }
 
 function reply(response: ServerResponse, status: number, body: unknown) {
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" }).end(JSON.stringify(body));
+  if (!response.hasHeader("cache-control")) response.setHeader("cache-control", "no-cache");
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff" }).end(JSON.stringify(body));
 }
 function fail(status: number, code: string, message: string): never { throw new HttpError(status, code, message); }
 function object(input: unknown): Record<string, unknown> {
@@ -40,11 +44,16 @@ function object(input: unknown): Record<string, unknown> {
   return input as Record<string, unknown>;
 }
 async function jsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
-  let raw = "";
+  // Decode after joining bytes: chunk-by-chunk string concatenation can split multibyte UTF-8 characters.
+  const chunks: Buffer[] = [];
+  let size = 0;
   for await (const chunk of request) {
-    raw += chunk;
-    if (raw.length > 1024 * 1024) fail(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB");
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > 1024 * 1024) fail(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB");
+    chunks.push(buffer);
   }
+  const raw = Buffer.concat(chunks).toString("utf8");
   try { return object(JSON.parse(raw)); }
   catch (error) { if (error instanceof HttpError) throw error; fail(400, "INVALID_JSON", "Request body must be valid JSON"); }
 }
@@ -261,10 +270,16 @@ const server = createServer(async (request, response) => {
   response.setHeader("x-request-id", correlationId);
   try {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://localhost");
+    if (pathname === "/api/v1/fixes") response.setHeader("cache-control", "no-store");
     if (request.method === "GET") {
       if (pathname === "/healthz") { const ready = await registry.ready(); return reply(response, ready ? 200 : 503, { ready }); }
       if (pathname === "/api/v1/vaccines") return reply(response, 200, await registry.explore(searchParams));
       if (pathname === "/api/v1/changes") return reply(response, 200, await registry.changes(searchParams));
+      if (pathname === "/api/v1/fixes") {
+        if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+        const actor = await authenticate(request, "fixes:read");
+        return reply(response, 200, await readFixFeed(pool, actor.orgId, actor.userId, searchParams.get("since")));
+      }
       const detail = /^\/api\/v1\/versions\/([^/]+)$/.exec(pathname);
       if (detail?.[1]) {
         const version = await registry.version(decodeURIComponent(detail[1]));
@@ -285,6 +300,13 @@ const server = createServer(async (request, response) => {
       response.setHeader("allow", "GET, POST");
       return reply(response, 405, { code: "METHOD_NOT_ALLOWED", message: "This endpoint accepts GET and POST" });
     }
+    if (pathname === "/api/v1/fixes") {
+      if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+      const actor = await authenticate(request, "fixes:write");
+      const event = parseFixEvent(await jsonBody(request));
+      const result = await appendFixEvent(pool, actor.orgId, actor.userId, event);
+      return reply(response, result.duplicate ? 200 : 201, { eventId: event.eventId, sequence: result.sequence, duplicate: result.duplicate });
+    }
     if (!writesEnabled) return reply(response, 503, { code: "WRITES_DISABLED", message: "This API instance serves read-only routes" });
     const scope = pathname === "/api/v1/approvals" ? "registry:approve" : pathname === "/api/v1/jobs" || /\/jobs\/[0-9a-f-]+\/cancel$/.test(pathname) ? "jobs:write" : "registry:write";
     const actor = await authenticate(request, scope);
@@ -295,7 +317,7 @@ const server = createServer(async (request, response) => {
     const result = await postWithIdempotency(actor, key, requestDigest, (client) => writeRoute(pathname, body, actor, client, ifMatch, key));
     return reply(response, result.status, result.body);
   } catch (cause) {
-    if (cause instanceof HttpError) return reply(response, cause.status, { code: cause.code, message: cause.message });
+    if (cause instanceof HttpError || cause instanceof FixSyncError) return reply(response, cause.status, { code: cause.code, message: cause.message });
     if (cause instanceof RegistryInputError || cause instanceof URIError) return reply(response, 422, { code: "INVALID_INPUT", message: "The registry request contains an invalid parameter" });
     const code = (cause as { code?: string })?.code;
     if (code === "23505") return reply(response, 409, { code: "CONFLICT", message: "The request conflicts with existing data" });

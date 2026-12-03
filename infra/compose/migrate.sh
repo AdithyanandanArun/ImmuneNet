@@ -113,6 +113,8 @@ GRANT UPDATE (used_at) ON immunenet.approvals TO immunenet_api_writer;
 GRANT UPDATE (last_sequence) ON immunenet.registry_cursor TO immunenet_api_writer;
 GRANT UPDATE (state, lease_token, lease_until, worker_id) ON immunenet.jobs TO immunenet_api_writer;
 GRANT USAGE ON SEQUENCE immunenet.audit_id_seq TO immunenet_api_writer;
+GRANT SELECT, INSERT ON immunenet.fix_cursors, immunenet.fix_events TO immunenet_api_writer;
+GRANT UPDATE (last_sequence) ON immunenet.fix_cursors TO immunenet_api_writer;
 GRANT EXECUTE ON FUNCTION immunenet.transition_registry(immunenet.sha256, immunenet.publication_state, uuid, uuid, text, text) TO immunenet_api_writer;
 GRANT EXECUTE ON FUNCTION immunenet.consume_approval(uuid, uuid, uuid, text, immunenet.sha256) TO immunenet_api_writer;
 GRANT EXECUTE ON FUNCTION immunenet.cancel_job(uuid, uuid, uuid) TO immunenet_api_writer;

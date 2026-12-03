@@ -38,6 +38,7 @@ services:
   api:
     environment:
       IMMUNENET_API_WRITES: "1"
+      IMMUNENET_FIX_SYNC: ${IMMUNENET_FIX_SYNC:-0}
       # Connects as the separate least-privilege writer, never as the owner.
       IMMUNENET_DATABASE_URL: postgres://immunenet_api_writer:${IMMUNENET_API_WRITER_PASSWORD:?Set IMMUNENET_API_WRITER_PASSWORD in the env file}@postgres:5432/immunenet
       IMMUNENET_REGISTRY_SIGNING_KEY_FILE: /run/secrets/registry_signing_key
