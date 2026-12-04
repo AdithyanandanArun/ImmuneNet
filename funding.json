@@ -47,7 +47,7 @@
         "guid": "immunenet-ci-pilot",
         "status": "active",
         "name": "ImmuneNet open-source CI regression pilot",
-        "description": "Three months: ₹60,000 for development and documentation, ₹10,000 for CI and test infrastructure, and ₹5,000 for pilot support and compatibility testing. Month 1: expand non-security regression fixtures and document how to write and review a check. Month 2: publish a sample repository and CI setup guide that works without a model subscription. Month 3: invite maintainers to pilot the workflow and publish what transferred, what did not, and where setup got stuck. Publish the tooling, fixtures, guide, and results under the project's MIT license.",
+        "description": "Three months: ₹60,000 development and docs; ₹10,000 CI and test infrastructure; ₹5,000 pilot support and compatibility testing. Month 1: add non-security regression fixtures and document review. Month 2: publish a sample repo and model-free CI guide. Month 3: invite maintainers to test adoption and report what transferred, what failed, and where setup got stuck. Publish all outputs under MIT.",
         "amount": 75000,
         "currency": "INR",
         "frequency": "one-time",
