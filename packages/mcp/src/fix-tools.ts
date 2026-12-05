@@ -8,7 +8,7 @@ import * as z from "zod/v4";
 import { DEFAULT_MIN_RERANK_SCORE, DEFAULT_MIN_SIMILARITY, fixDocument, normalized, searchSavedFixes, unitSimilarity } from "./fix-search.ts";
 import { compatibleFixMechanism, compareKnownResolutions } from "./fix-mechanism.ts";
 import { openFixStore, type FixInput } from "./fix-store.ts";
-import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixText } from "./fix-sync.ts";
+import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixText, resolveHostedSieEnvironment } from "./fix-sync.ts";
 
 export const fixInstructions = [
   "When debugging an ordinary software bug, call search_fixes with the observed symptom and relevant context before implementing a fix.",
@@ -38,7 +38,7 @@ export function registerFixTools(server: McpServer) {
   let store: ReturnType<typeof openFixStore> | undefined;
   let sync: ReturnType<typeof connectFixSync> | undefined;
   let inference: InferenceClient | undefined;
-  const rerankModel = process.env.SIE_RERANK_MODEL?.trim();
+  let activeRerankModel: string | undefined;
   function getStore() {
     if (!store) {
       mkdirSync(dirname(database), { recursive: true, mode: 0o700 });
@@ -60,8 +60,10 @@ export function registerFixTools(server: McpServer) {
 
   function getInference() {
     if (!inference) {
-      const config = loadInferenceConfig(process.env, { embedOnly: true });
-      if (rerankModel) config.models.rerank = rerankModel;
+      const resolved = resolveHostedSieEnvironment(process.env);
+      const config = loadInferenceConfig(resolved.env, { embedOnly: true });
+      if (resolved.rerankModel) config.models.rerank = resolved.rerankModel;
+      activeRerankModel = resolved.rerankModel;
       inference = new InferenceClient({ config });
     }
     return inference;
@@ -110,7 +112,7 @@ export function registerFixTools(server: McpServer) {
         model: client.config.models.embed,
         minSimilarity: threshold("IMMUNENET_MIN_SIMILARITY", DEFAULT_MIN_SIMILARITY, 0, 1),
         minRerankScore: threshold("IMMUNENET_MIN_RERANK_SCORE", DEFAULT_MIN_RERANK_SCORE, -Infinity, Infinity),
-        rerank: Boolean(rerankModel),
+        rerank: Boolean(activeRerankModel),
         lexicalIds: active.lexical([query.symptom, query.context, query.rootCause].filter(Boolean).join(" ")),
         getVector: id => active.getVector(id, model),
         putVector: (id, vector) => active.putVector(id, model, vector),

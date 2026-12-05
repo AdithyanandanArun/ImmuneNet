@@ -58,6 +58,55 @@ export function configureFixSync(env: NodeJS.ProcessEnv = process.env) {
   return { endpoint, token, namespace };
 }
 
+export const DEFAULT_HOSTED_SIE_EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2";
+export const DEFAULT_HOSTED_SIE_RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2";
+export const DEFAULT_HOSTED_SIE_EXTRACT_MODEL = "urchade/gliner_multi-v2.1";
+
+// Explicit SIE_* settings always win. Otherwise, IMMUNENET_API_URL and IMMUNENET_API_TOKEN route
+// inference through the authenticated SIE-compatible proxy served by apps/api.
+export function resolveHostedSieEnvironment(env: NodeJS.ProcessEnv = process.env): {
+  env: NodeJS.ProcessEnv;
+  hostedProxy: boolean;
+  proxyBaseUrl?: string;
+  embedModel?: string;
+  rerankModel?: string;
+} {
+  if (env.SIE_BASE_URL?.trim() || env.SIE_API_KEY?.trim()) {
+    return {
+      env,
+      hostedProxy: false,
+      embedModel: env.SIE_EMBED_MODEL?.trim(),
+      rerankModel: env.SIE_RERANK_MODEL?.trim(),
+    };
+  }
+  if (!env.IMMUNENET_API_URL?.trim() || !env.IMMUNENET_API_TOKEN?.trim()) return { env, hostedProxy: false };
+  let sync: ReturnType<typeof configureFixSync>;
+  try {
+    sync = configureFixSync(env);
+  } catch {
+    // Invalid hosted settings must not crash callers that only need the local SIE path.
+    return { env, hostedProxy: false };
+  }
+  if (!sync) return { env, hostedProxy: false };
+
+  const proxyBaseUrl = new URL("/api/v1/sie", sync.endpoint).href.replace(/\/$/, "");
+  const embedModel = env.SIE_EMBED_MODEL?.trim() || DEFAULT_HOSTED_SIE_EMBED_MODEL;
+  const rerankDisabled = env.SIE_RERANK_MODEL?.trim().toLowerCase() === "none" || env.IMMUNENET_SIE_RERANK === "0";
+  const rerankModel = rerankDisabled ? undefined : (env.SIE_RERANK_MODEL?.trim() || DEFAULT_HOSTED_SIE_RERANK_MODEL);
+  const extractModel = env.SIE_EXTRACT_MODEL?.trim() || DEFAULT_HOSTED_SIE_EXTRACT_MODEL;
+  const hostedEnv: NodeJS.ProcessEnv = {
+    ...env,
+    SIE_BASE_URL: proxyBaseUrl,
+    SIE_API_KEY: sync.token,
+    SIE_EMBED_MODEL: embedModel,
+    SIE_EXTRACT_MODEL: extractModel,
+  };
+  // A disabled reranker must not leak an inherited "none" into the overlay.
+  if (rerankModel) hostedEnv.SIE_RERANK_MODEL = rerankModel;
+  else delete hostedEnv.SIE_RERANK_MODEL;
+  return { env: hostedEnv, hostedProxy: true, proxyBaseUrl, embedModel, rerankModel };
+}
+
 export function connectFixSync(
   config: NonNullable<ReturnType<typeof configureFixSync>>,
   store: FixStore,

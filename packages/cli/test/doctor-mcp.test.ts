@@ -252,6 +252,78 @@ test("doctor --mcp fails on broken agent configuration and a missing repository"
   });
 });
 
+// Stands in for apps/api: the authenticated SIE proxy under /api/v1/sie, with the fix feed and health routes delegated.
+function fakeHostedApi(sieStatus: number, probes: string[]) {
+  return (request: IncomingMessage, response: ServerResponse) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (!url.pathname.startsWith("/api/v1/sie/")) return fakeTeamApi(request, response);
+    probes.push(`${request.headers.authorization ?? "none"} ${url.pathname}`);
+    if (request.headers.authorization !== `Bearer ${token}`) return json(response, 401, { code: "UNAUTHORIZED" });
+    const route = url.pathname.slice("/api/v1/sie".length);
+    if (!route.startsWith("/v1/models/")) return json(response, 404, { code: "NOT_FOUND" });
+    return json(response, sieStatus, sieStatus === 200 ? { id: route.slice("/v1/models/".length) } : { code: "SIE_DISABLED" });
+  };
+}
+
+const hostedModelPath = "/api/v1/sie/v1/models/sentence-transformers/all-MiniLM-L6-v2";
+
+test("doctor --mcp probes the hosted SIE proxy with only IMMUNENET_API_URL and token set", async () => {
+  await withFixture(async ({ repo, db }) => {
+    const probes: string[] = [];
+    const hosted = await listen(fakeHostedApi(200, probes));
+    try {
+      const result = await doctor(["--repo", repo], { IMMUNENET_FIX_DB: db, IMMUNENET_API_URL: hosted.url, IMMUNENET_API_TOKEN: token });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.includes(token), false);
+      const sie = check(report(result), "sie");
+      assert.equal(sie.status, "ok");
+      assert.equal(sie.message, "reachable via hosted SIE proxy; embed model sentence-transformers/all-MiniLM-L6-v2, rerank model cross-encoder/ms-marco-MiniLM-L-6-v2");
+      assert.deepEqual(sie.details, {
+        embed: "sentence-transformers/all-MiniLM-L6-v2",
+        rerank: "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        mode: "hosted-proxy",
+      });
+      assert.deepEqual(probes, [`Bearer ${token} ${hostedModelPath}`]);
+    } finally {
+      await hosted.close();
+    }
+  });
+});
+
+test("doctor --mcp warns when the hosted SIE proxy is disabled on the server", async () => {
+  await withFixture(async ({ repo, db }) => {
+    const hosted = await listen(fakeHostedApi(503, []));
+    try {
+      const result = await doctor(["--repo", repo], { IMMUNENET_FIX_DB: db, IMMUNENET_API_URL: hosted.url, IMMUNENET_API_TOKEN: token });
+      assert.equal(result.status, 0, result.stderr);
+      const sie = check(report(result), "sie");
+      assert.equal(sie.status, "warn");
+      assert.equal(sie.message, "hosted SIE proxy is disabled or unconfigured on IMMUNENET_API_URL; set SIE_BASE_URL or enable IMMUNENET_SIE_PROXY=1 on the server");
+      assert.equal(sie.details?.mode, "hosted-proxy");
+      assert.equal(result.stdout.includes(token), false);
+    } finally {
+      await hosted.close();
+    }
+  });
+});
+
+test("doctor --mcp fails the hosted SIE probe when the token is rejected", async () => {
+  await withFixture(async ({ repo, db }) => {
+    const probes: string[] = [];
+    const hosted = await listen(fakeHostedApi(200, probes));
+    try {
+      const result = await doctor(["--repo", repo], { IMMUNENET_FIX_DB: db, IMMUNENET_API_URL: hosted.url, IMMUNENET_API_TOKEN: wrongToken });
+      assert.equal(result.status, 1);
+      const sie = check(report(result), "sie");
+      assert.equal(sie.status, "fail");
+      assert.match(sie.message, /hosted SIE proxy rejected authentication \(HTTP 401\)/);
+      assert.equal(result.stdout.includes(wrongToken), false);
+    } finally {
+      await hosted.close();
+    }
+  });
+});
+
 test("doctor keeps its environment report without --mcp and rejects --repo without --mcp", async () => {
   await withFixture(async ({ repo }) => {
     const environment = await run(["doctor", "--json"]);

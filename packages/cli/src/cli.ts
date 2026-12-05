@@ -12,7 +12,7 @@ import { indexRepository } from "@immunenet/indexer";
 import { createInferenceClient, inspectEnvironment, loadInferenceConfig, ProviderError } from "@immunenet/inference";
 import { draftFromManifest, extractSourceClaims, importDraft, importSource, SourceUnavailableError } from "@immunenet/ingest";
 import { startMcpServer } from "@immunenet/mcp";
-import { configureFixSync } from "@immunenet/mcp/fix-sync";
+import { configureFixSync, resolveHostedSieEnvironment } from "@immunenet/mcp/fix-sync";
 import { digestJson, parseManifest } from "@immunenet/protocol";
 import { initMcpOnboarding, inspectAgentConfig, parseMcpClient } from "./init-mcp.ts";
 import { syncLocalRegistry } from "./registry.ts";
@@ -125,12 +125,47 @@ function inspectFixDatabase(path: string, teamScoped: boolean): McpCheck {
   }
 }
 
+// Probes the hosted SIE proxy served by apps/api with the same model route the inference client verifies.
+async function checkHostedSie(env: NodeJS.ProcessEnv, sync: Extract<SyncState, { state: "ready" }>): Promise<McpCheck> {
+  const id = "sie";
+  const hosted = resolveHostedSieEnvironment(env);
+  const embed = hosted.embedModel ?? "";
+  const rerank = hosted.rerankModel ?? "disabled";
+  const details = { embed, rerank, mode: "hosted-proxy" };
+  const modelPath = embed.split("/").map(encodeURIComponent).join("/");
+  const result = await probe(new URL(`${hosted.proxyBaseUrl}/v1/models/${modelPath}`), { authorization: `Bearer ${sync.token}` });
+  if ("error" in result) return { id, status: "fail", message: `hosted SIE proxy unreachable within 2s (${result.error})`, details };
+  await result.response.body?.cancel();
+  const status = result.response.status;
+  if (result.response.ok) {
+    return { id, status: "ok", message: `reachable via hosted SIE proxy; embed model ${embed}, rerank model ${rerank}`, details };
+  }
+  if (status === 503) {
+    return {
+      id, status: "warn",
+      message: "hosted SIE proxy is disabled or unconfigured on IMMUNENET_API_URL; set SIE_BASE_URL or enable IMMUNENET_SIE_PROXY=1 on the server",
+      details,
+    };
+  }
+  if (status === 401 || status === 403) {
+    return { id, status: "fail", message: `hosted SIE proxy rejected authentication (HTTP ${status}); check IMMUNENET_API_TOKEN`, details };
+  }
+  if (status === 404) {
+    return { id, status: "fail", message: `hosted SIE proxy did not serve embed model ${embed} (HTTP 404)`, details };
+  }
+  return { id, status: "fail", message: `hosted SIE proxy returned HTTP ${status}`, details };
+}
+
 async function checkSie(env: NodeJS.ProcessEnv): Promise<McpCheck> {
   const id = "sie";
   const embed = env.SIE_EMBED_MODEL?.trim();
   const rerank = env.SIE_RERANK_MODEL?.trim() || "not set";
   const apiKey = env.SIE_API_KEY?.trim();
   const base = env.SIE_BASE_URL?.trim();
+  if (!base && !apiKey) {
+    const sync = fixSyncState(env);
+    if (sync.state === "ready") return checkHostedSie(env, sync);
+  }
   if (!base) {
     if (apiKey) {
       return { id, status: "ok", message: "SIE serverless key is set; endpoint not probed (set SIE_BASE_URL to probe a local server)", details: { rerank } };
@@ -330,12 +365,15 @@ async function main(args: string[]): Promise<void> {
       if (values.repo !== undefined) throw new Error("Usage: immunenet doctor --mcp [--repo <path>] [--json]");
       const presence = inspectEnvironment();
       const nodeMajor = Number(process.versions.node.split(".")[0]);
+      const explicitSie = presence.SIE_BASE_URL || presence.SIE_API_KEY;
       const checks = {
         node: nodeMajor === 24 || nodeMajor === 26,
         git: toolAvailable("git", ["--version"]),
         docker: toolAvailable("docker", ["info", "--format", "{{.ServerVersion}}"]),
-        sieConfigured: (presence.SIE_BASE_URL || presence.SIE_API_KEY) &&
-          presence.SIE_EMBED_MODEL && presence.SIE_EXTRACT_MODEL && presence.SIE_RERANK_MODEL,
+        // Explicit SIE_* settings win over the hosted proxy, matching resolveHostedSieEnvironment.
+        sieConfigured: explicitSie
+          ? presence.SIE_EMBED_MODEL && presence.SIE_EXTRACT_MODEL && presence.SIE_RERANK_MODEL
+          : fixSyncState(process.env).state === "ready",
       };
       if (values.json) console.log(JSON.stringify(checks));
       else {
@@ -489,7 +527,8 @@ async function main(args: string[]): Promise<void> {
       if (values.binding && !values.json) throw new Error("Use --binding with --json to include the binding artifact");
       const manifest = parseManifest(JSON.parse(await readFile(values.vaccine, "utf8")));
       const snapshot = indexRepository({ repoPath: values.repo, revision: values.revision });
-      const config = values.sie ? loadInferenceConfig() : undefined;
+      // Hosted proxy settings are used only when no explicit SIE_* configuration is present.
+      const config = values.sie ? loadInferenceConfig(resolveHostedSieEnvironment(process.env).env) : undefined;
       const inference = config && await createInferenceClient({ config });
       try {
         const match = await matchVaccineToRepository({ manifest, snapshot, inference });
