@@ -647,3 +647,21 @@ test("queued events beyond one 100-event batch drain across exchanges", () => wi
   assert.equal(api.feed.length, 101);
   assert.deepEqual(store.pending(), [] as FixEvent[]);
 }));
+
+test("concurrent read-only refreshes coalesce into one exchange while pending writes still flush", () => withFixture(async ({ api, open, connect }) => {
+  api.seed(canonicalSave(fix));
+  const store = open();
+  const sync = connect(store);
+  const [a, b] = await Promise.all([sync.refresh(), sync.refresh()]);
+  assert.equal(a, true);
+  assert.equal(b, true);
+  assert.equal(api.requests.filter(request => request.method === "GET").length, 1);
+
+  const inFlight = sync.refresh();
+  store.save(variant(1));
+  const afterSave = sync.refresh();
+  assert.deepEqual(await Promise.all([inFlight, afterSave]), [true, true]);
+  assert.equal(store.pending().length, 0);
+  assert.equal(postsOf(api).length, 1);
+}));
+

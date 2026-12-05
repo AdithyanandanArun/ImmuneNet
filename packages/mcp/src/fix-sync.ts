@@ -135,7 +135,9 @@ export function connectFixSync(
 ) {
   const closing = new AbortController();
   let queue = Promise.resolve(true);
-  const requestTimeoutMs = options.requestTimeoutMs ?? 3000;
+  let inFlight: Promise<boolean> | undefined;
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(config.endpoint.hostname);
+  const requestTimeoutMs = options.requestTimeoutMs ?? (loopback ? 3000 : 8000);
   const exchangeTimeoutMs = options.exchangeTimeoutMs ?? 30_000;
 
   async function exchange() {
@@ -187,8 +189,12 @@ export function connectFixSync(
 
   return {
     refresh() {
-      queue = queue.then(() => closing.signal.aborted ? false : exchange()).catch(() => false);
-      return queue;
+      if (inFlight && store.pending().length === 0) return inFlight;
+      const next = queue.then(() => closing.signal.aborted ? false : exchange()).catch(() => false);
+      queue = next;
+      inFlight = next;
+      void next.finally(() => { if (inFlight === next) inFlight = undefined; });
+      return next;
     },
     close() { closing.abort(); },
   };

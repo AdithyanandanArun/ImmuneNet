@@ -233,7 +233,8 @@ export function registerFixTools(server: McpServer) {
       if (!fixes.length && router.shouldSearchRemote(query.symptom) && sync && Date.now() - lastRefreshAt >= threshold("IMMUNENET_SYNC_TTL_MS", 15_000, 0, 600_000)) {
         const beforeCount = fixes.length;
         const syncStart = performance.now();
-        await Promise.race([sync.refresh().then(() => { lastRefreshAt = Date.now(); }), new Promise(resolve => setTimeout(resolve, threshold("IMMUNENET_SYNC_WAIT_MS", 5_000, 0, 30_000)))]);
+        const defaultSyncWaitMs = syncConfig && !isLoopbackUrl(syncConfig.endpoint.href) ? 10_000 : 5_000;
+        await Promise.race([sync.refresh().then(() => { lastRefreshAt = Date.now(); }), new Promise(resolve => setTimeout(resolve, threshold("IMMUNENET_SYNC_WAIT_MS", defaultSyncWaitMs, 0, 30_000)))]);
         syncMs = performance.now() - syncStart;
         fixes = active.list();
         const cursor = active.cursor();
