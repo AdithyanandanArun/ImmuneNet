@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@immunenet/engine": "0.1.0",
+    "@immunenet/indexer": "0.1.0",
     "@immunenet/inference": "0.1.0",
     "@immunenet/protocol": "0.1.0",
     "@modelcontextprotocol/server": "2.4.0",

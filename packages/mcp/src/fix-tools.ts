@@ -12,12 +12,13 @@ import { compatibleFixMechanism, compareKnownResolutions } from "./fix-mechanism
 import { AdapterCache, matchDeterministicTemplate, renderRepairGuidance, runIsolatedRegressionCheck, selectExecutionPath } from "./fix-repair.ts";
 import { analyzeImplementationRequest, detectProtectedCapabilityChanges, exploreScenario, isEvidenceValid } from "@immunenet/engine";
 import {
-  currentBranch, detectRepoLanguage, diffSinceSnapshot, driftedSinceEvidence, environmentHash, fixDatabasePath, gitChangedPaths, hashRepoFiles, ImmunityConfigError,
-  isSharedBranch, loadImmunity, protectInLock, readSnapshot, removeSnapshot, restoreSnapshot, runGuard, saveImmunity, snapshotFiles,
+  createWatchHasher, currentBranch, detectRepoLanguage, diffSinceSnapshot, driftedSinceEvidence, environmentHash, fixDatabasePath, gitChangedPaths, hashRepoFiles, ImmunityConfigError,
+  impactedPaths, isSharedBranch, loadImmunity, protectInLock, readSnapshot, removeSnapshot, restoreSnapshot, runGuard, saveImmunity, snapshotFiles,
 } from "./repo-immunity.ts";
 import { openFixStore, transferRejectionReasons, type FixInput, type SavedFix } from "./fix-store.ts";
 import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixText, resolveHostedSieEnvironment } from "./fix-sync.ts";
 import { FixRouter } from "./fix-routing.ts";
+import { relatedSymbols, updateCapabilityIndex } from "@immunenet/indexer";
 import { buildImmunityGraph, neighborhood, readDiscoveries, summarizeFamilies } from "./immunity-graph.ts";
 import { readPropagationState } from "./propagation.ts";
 
@@ -171,7 +172,7 @@ export function registerFixTools(server: McpServer) {
       const raw = cache.peek(fixId);
       const adapter = raw ? cache.getValidAdapter(fixId, hashRepoFiles(repo, raw.targetFiles)) : undefined;
       const entry = loadImmunity(repo).vaccines.find(item => item.fixId === fixId || item.digest === fixId);
-      const protectedNow = Boolean(entry && isEvidenceValid(entry, hashRepoFiles(repo, entry.watchPaths), environmentHash(repo)));
+      const protectedNow = Boolean(entry && isEvidenceValid(entry, createWatchHasher(repo)(entry.watchPaths), environmentHash(repo)));
       return { adapter, entry, protectedNow };
     } catch {
       return {};
@@ -521,6 +522,19 @@ export function registerFixTools(server: McpServer) {
         verification: fix.verification.check,
         ...(state.adapter ? { cachedAdapter: { patch: state.adapter.adapterSource.slice(0, 4000), verifiedAt: state.adapter.verifiedAt } } : {}),
         ...(state.entry?.check ? { knownCheck: state.entry.check } : {}),
+        ...(() => {
+          // CTX-06: callers and protections a change to these files can affect.
+          try {
+            const { index } = updateCapabilityIndex(repo);
+            const related = relatedSymbols(index, { files: targetFiles, ...(symbol ? { names: [symbol] } : {}) }, 8);
+            const impacted = new Set(impactedPaths(repo, targetFiles, index));
+            const protections = loadImmunity(repo).vaccines.filter(entry => entry.watchPaths.some(path => impacted.has(path)))
+              .map(entry => ({ digest: entry.digest, title: entry.title ?? null, command: entry.check?.command ?? null }));
+            return { impact: { callers: related.callers.map(item => `${item.file}:${item.line} ${item.name}`), dependents: [...impacted].filter(path => !targetFiles.includes(path)).slice(0, 10), protections } };
+          } catch {
+            return {};
+          }
+        })(),
         next: "Edit the target files, then call verify_repair with repairId and an argv regression command. Call rollback_repair to undo.",
       });
     } catch (error) {

@@ -323,3 +323,4 @@ function scriptKindFor(extension: string): ts.ScriptKind {
 function hash(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
 }
+export * from "./capability.ts";

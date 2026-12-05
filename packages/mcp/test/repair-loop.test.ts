@@ -162,3 +162,28 @@ test("guard reports invalid locks as configuration errors and missing tests as i
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("guard re-verifies protections when a transitive dependency of a watched file changes", async () => {
+  const { protectInLock, loadImmunity, saveImmunity } = await import("../src/repo-immunity.ts");
+  const repo = mkdtempSync(join(tmpdir(), "immunenet-deep-hash-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("mkdir", ["-p", "src", "test"], { cwd: repo });
+    writeFileSync(join(repo, "src/helper.mjs"), "export const factor = 2;\n");
+    writeFileSync(join(repo, "src/api.mjs"), "import { factor } from './helper.mjs';\nexport const double = (n) => n * factor;\n");
+    writeFileSync(join(repo, "test/api.test.mjs"), "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { double } from '../src/api.mjs';\ntest('double', () => assert.equal(double(2), 4));\n");
+    const lock = loadImmunity(repo);
+    protectInLock(lock, { repo, digest: "double", title: "double", watchPaths: ["src/api.mjs", "test/api.test.mjs"],
+      check: { command: [process.execPath, "--test", "test/api.test.mjs"], testPaths: ["test/api.test.mjs"] }, result: { passed: true, outputDigest: "x" } });
+    saveImmunity(repo, lock);
+    assert.equal((await runGuard({ repo })).results[0]!.status, "CACHED_PASS");
+    // Only the unwatched helper changes; the shallow watch list would have missed this regression.
+    writeFileSync(join(repo, "src/helper.mjs"), "export const factor = 3;\n");
+    const result = await runGuard({ repo, changedPaths: ["src/helper.mjs"] });
+    assert.equal(result.results[0]!.status, "FAIL");
+    assert.equal(result.results[0]!.affected, true, "importers of a changed file are affected");
+    assert.match(readFileSync(join(repo, ".immunenet/.gitignore"), "utf8"), /index\.json/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

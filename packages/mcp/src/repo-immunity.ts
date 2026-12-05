@@ -11,6 +11,7 @@ import {
   type ImmunityEntryV2,
   type ImmunityLockV2,
 } from "@immunenet/engine";
+import { dependencyClosure, dependentClosure, updateCapabilityIndex, type CapabilityIndex } from "@immunenet/indexer";
 import { digestJson } from "@immunenet/protocol";
 import { runIsolatedRegressionCheck } from "./fix-repair.ts";
 
@@ -32,6 +33,19 @@ const HISTORY_LIMIT = 20;
 const MAX_ENTRIES = 500;
 
 export class ImmunityConfigError extends Error {}
+
+const IGNORED = ["repairs/", "*.tmp", "index.json"];
+
+function ensureIgnore(root: string) {
+  const path = join(root, ".immunenet", ".gitignore");
+  let current = "";
+  try { current = readFileSync(path, "utf8"); } catch { /* new */ }
+  const lines = new Set(current.split("\n").map(line => line.trim()).filter(Boolean));
+  const missing = IGNORED.filter(line => !lines.has(line));
+  if (!missing.length) return;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${current}${current && !current.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n`);
+}
 
 export type ProtectionCheck = { command: string[]; testPaths: string[]; timeoutMs?: number };
 
@@ -83,8 +97,7 @@ export function saveImmunity(repo: string, lock: ImmunityLockV2) {
   const root = resolve(repo);
   const path = join(root, IMMUNITY_FILE);
   mkdirSync(dirname(path), { recursive: true });
-  const ignore = join(root, ".immunenet", ".gitignore");
-  if (!existsSync(ignore)) writeFileSync(ignore, "repairs/\n*.tmp\n");
+  ensureIgnore(root);
   const sorted: ImmunityLockV2 = { ...lock, vaccines: [...lock.vaccines].sort((a, b) => a.digest.localeCompare(b.digest)) };
   const temporary = `${path}.${process.pid}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(sorted, null, 2)}\n`);
@@ -100,6 +113,41 @@ export function hashRepoFiles(repo: string, paths: readonly string[]): Record<st
     } catch { /* absent */ }
   }
   return hashes;
+}
+
+function loadIndex(repo: string): CapabilityIndex | undefined {
+  try {
+    return updateCapabilityIndex(repo).index;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Deep content hashes for watched paths (CTX-06): each path's hash covers its own content plus every
+ * repository file it transitively imports, so evidence is invalidated when a dependency changes.
+ */
+export function createWatchHasher(repo: string, index = loadIndex(repo)) {
+  const shallow = new Map<string, string | undefined>();
+  const file = (path: string) => {
+    if (!shallow.has(path)) shallow.set(path, hashRepoFiles(repo, [path])[path]);
+    return shallow.get(path);
+  };
+  return (paths: readonly string[]): Record<string, string> => {
+    const result: Record<string, string> = {};
+    for (const path of paths) {
+      const own = file(path);
+      if (own === undefined) continue;
+      const deps = index && index.files[path] ? dependencyClosure(index, [path]) : [];
+      result[path] = deps.length ? digestJson({ own, deps: deps.map(dep => [dep, file(dep) ?? "<absent>"]) }) : own;
+    }
+    return result;
+  };
+}
+
+/** Files whose behavior a change may affect: the changes plus their transitive importers. */
+export function impactedPaths(repo: string, changed: readonly string[], index = loadIndex(repo)) {
+  return index ? [...new Set([...changed, ...dependentClosure(index, changed)])] : [...changed];
 }
 
 /** Environment identity: runtime major version plus every dependency lockfile present at the root. */
@@ -167,7 +215,7 @@ export function protectInLock(lock: ImmunityLockV2, input: ProtectInput): Immuni
   if (input.fixId) entry.fixId = input.fixId;
   if (input.title) entry.title = input.title;
   if (input.family) entry.family = input.family;
-  const sourceHashes = hashRepoFiles(input.repo, watchPaths);
+  const sourceHashes = createWatchHasher(input.repo)(watchPaths);
   recordEvidence(entry, {
     sourceHash: hashSources(watchPaths, sourceHashes),
     envHash,
@@ -186,8 +234,9 @@ function pushHistory(entry: ImmunityEntryV2, status: "PASS" | "FAIL" | "ERROR", 
 
 /** Entries whose watched files differ from the sources their last evidence was recorded against. */
 export function driftedSinceEvidence(repo: string, lock: ImmunityLockV2): string[] {
+  const hasher = createWatchHasher(repo);
   return lock.vaccines.filter(entry => entry.cachedEvidence && entry.watchPaths.length > 0 &&
-    entry.cachedEvidence.sourceHash !== hashSources(entry.watchPaths, hashRepoFiles(repo, entry.watchPaths)))
+    entry.cachedEvidence.sourceHash !== hashSources(entry.watchPaths, hasher(entry.watchPaths)))
     .map(entry => entry.digest);
 }
 
@@ -231,12 +280,15 @@ export async function runGuard(options: GuardOptions) {
   }
   const changedPaths = options.changedPaths ?? gitChangedPaths(repo, options.base);
   const envHash = environmentHash(repo);
-  const changed = new Set(changedPaths);
+  const index = loadIndex(repo);
+  const hasher = createWatchHasher(repo, index);
+  // Changed-symbol impact: a change to a helper affects every protection watching one of its importers.
+  const changed = new Set(impactedPaths(repo, changedPaths, index));
   const results: GuardResult[] = [];
   for (const entry of lock.vaccines) {
     if (options.digests && !options.digests.includes(entry.digest) && !(entry.fixId && options.digests.includes(entry.fixId))) continue;
     const required = entry.required ?? true;
-    const hashes = hashRepoFiles(repo, entry.watchPaths);
+    const hashes = hasher(entry.watchPaths);
     const drifted = Boolean(entry.cachedEvidence && entry.cachedEvidence.sourceHash !== hashSources(entry.watchPaths, hashes));
     const affected = drifted || entry.watchPaths.length === 0 || entry.watchPaths.some(path => changed.has(path));
     const identity = { digest: entry.digest, ...(entry.fixId ? { fixId: entry.fixId } : {}), ...(entry.title ? { title: entry.title } : {}), required, affected };
@@ -314,8 +366,7 @@ export function snapshotFiles(repo: string, files: readonly string[], fixId?: st
   const snapshot: Snapshot = { id, createdAt: new Date().toISOString(), ...(fixId ? { fixId } : {}), files: contents };
   const path = snapshotPath(repo, id);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const ignore = join(resolve(repo), ".immunenet", ".gitignore");
-  if (!existsSync(ignore)) writeFileSync(ignore, "repairs/\n*.tmp\n");
+  ensureIgnore(resolve(repo));
   writeFileSync(path, JSON.stringify(snapshot), { mode: 0o600 });
   chmodSync(path, 0o600);
   return snapshot;
