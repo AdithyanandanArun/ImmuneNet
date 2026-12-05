@@ -42,6 +42,15 @@ services:
       # Connects as the separate least-privilege writer, never as the owner.
       IMMUNENET_DATABASE_URL: postgres://immunenet_api_writer:${IMMUNENET_API_WRITER_PASSWORD:?Set IMMUNENET_API_WRITER_PASSWORD in the env file}@postgres:5432/immunenet
       IMMUNENET_REGISTRY_SIGNING_KEY_FILE: /run/secrets/registry_signing_key
+      IMMUNENET_SELF_SERVE_AUTH: ${IMMUNENET_SELF_SERVE_AUTH:-0}
+      IMMUNENET_SIE_PROXY: ${IMMUNENET_SIE_PROXY:-0}
+      SIE_BASE_URL: ${SIE_BASE_URL:-}
+      SIE_API_KEY: ${SIE_API_KEY:-}
+      SIE_EMBED_MODEL: ${SIE_EMBED_MODEL:-}
+      SIE_RERANK_MODEL: ${SIE_RERANK_MODEL:-}
+      SIE_EXTRACT_MODEL: ${SIE_EXTRACT_MODEL:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
     volumes:
       # Read-only bind so the key keeps the host owner and mode. It must be
       # readable by the image user (uid 1000). Compose `secrets:` would mount it
@@ -53,6 +62,7 @@ services:
 
   marketplace:
     environment:
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       IMMUNENET_MARKETPLACE_API_TOKEN: ${IMMUNENET_MARKETPLACE_API_TOKEN:-}
       IMMUNENET_MARKETPLACE_API_PUBLIC_URL: http://127.0.0.1:${IMMUNENET_WRITABLE_API_HOST_PORT:-14110}
     ports: !override
