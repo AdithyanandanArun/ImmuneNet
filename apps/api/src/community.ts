@@ -28,6 +28,7 @@ const UNSAFE_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\b(?:ghp|gho|ghu|ghs|ghr|imn|imns|imnd|xox[baprs]|sk|pk)_[A-Za-z0-9_-]{12,}\b/,
   /\bAKIA[0-9A-Z]{16}\b/,
+  /\b(?:[a-z0-9-]+\.)+(?:internal|corp|local|lan|private)\b/i,
   /\bBearer\s+[A-Za-z0-9._-]{16,}\b/i,
   /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i,
   /(?:^|[\s"'`])(?:\/Users\/[^/\s]+|\/home\/[^/\s]+|[A-Za-z]:\\Users\\[^\\\s]+)/,

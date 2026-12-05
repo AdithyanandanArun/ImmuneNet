@@ -486,6 +486,7 @@ describe("signup, login, and sessions", () => {
     assert.equal(reply.location, "/account");
     const session = setCookieLine(reply, "immunenet_session");
     assert.match(session ?? "", /; Secure/);
+    assert.equal(reply.headers.get("strict-transport-security"), "max-age=31536000");
     state.session = cookieValue(reply, "immunenet_session");
     SECRET_SESSIONS.push(state.session!);
   });

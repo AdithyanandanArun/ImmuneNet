@@ -85,6 +85,11 @@ const isSecure = (request: IncomingMessage): boolean => {
   return (process.env.IMMUNENET_PUBLIC_URL ?? "").startsWith("https://") || forwarded === "https";
 };
 
+const responseSecurityHeaders = (request: IncomingMessage) => ({
+  ...securityHeaders,
+  ...(isSecure(request) ? { "strict-transport-security": "max-age=31536000" } : {}),
+});
+
 function setCookie(name: string, value: string, request: IncomingMessage, attributes: { maxAge?: number; path?: string } = {}): string {
   const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${attributes.path ?? "/"}`, "HttpOnly", "SameSite=Lax"];
   if (attributes.maxAge !== undefined) parts.push(`Max-Age=${attributes.maxAge}`);
@@ -617,8 +622,8 @@ function metricsText(): string {
   return `${lines.join("\n")}\n`;
 }
 
-function sendJson(response: ServerResponse, status: number, body: unknown): void {
-  response.writeHead(status, { ...securityHeaders, "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+function sendJson(request: IncomingMessage, response: ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, { ...responseSecurityHeaders(request), "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   response.end(JSON.stringify(body));
 }
 
@@ -629,8 +634,8 @@ async function readiness(): Promise<boolean> {
 
 // --- Server ----------------------------------------------------------------------------------------------------------
 
-function write(response: ServerResponse, page: Page, pathname: string): void {
-  const headers: Record<string, string | string[]> = { ...securityHeaders, "cache-control": cacheFor(pathname) };
+function write(request: IncomingMessage, response: ServerResponse, page: Page, pathname: string): void {
+  const headers: Record<string, string | string[]> = { ...responseSecurityHeaders(request), "cache-control": cacheFor(pathname) };
   if (page.cookies?.length) headers["set-cookie"] = page.cookies;
   if (page.location) {
     response.writeHead(page.status, { ...headers, location: page.location });
@@ -646,13 +651,13 @@ const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", "http://localhost");
   response.on("finish", () => countRequest(method, url.pathname, response.statusCode));
 
-  if (method === "GET" && url.pathname === "/healthz") return sendJson(response, 200, { ok: true });
+  if (method === "GET" && url.pathname === "/healthz") return sendJson(request, response, 200, { ok: true });
   if (method === "GET" && url.pathname === "/readyz") {
     const ready = await readiness();
-    return sendJson(response, ready ? 200 : 503, { ready });
+    return sendJson(request, response, ready ? 200 : 503, { ready });
   }
   if (method === "GET" && url.pathname === "/metrics") {
-    response.writeHead(200, { ...securityHeaders, "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" });
+    response.writeHead(200, { ...responseSecurityHeaders(request), "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" });
     response.end(metricsText());
     return;
   }
@@ -663,9 +668,9 @@ const server = createServer(async (request, response) => {
   if (method === "POST" && postPaths.has(url.pathname)) {
     try {
       const viewer = url.pathname === "/logout" ? undefined : await viewerFor(cookies);
-      write(response, await viewerContext.run(viewer, () => handleForm(context)), url.pathname);
+      write(request, response, await viewerContext.run(viewer, () => handleForm(context)), url.pathname);
     } catch {
-      write(response, { status: 500, html: layout("Marketplace error", `<section class="notice error" role="alert"><h1>Marketplace error</h1><p>The page could not be processed. Try again later.</p><a class="button" href="/explore">Explore vaccines</a></section>`) }, url.pathname);
+      write(request, response, { status: 500, html: layout("Marketplace error", `<section class="notice error" role="alert"><h1>Marketplace error</h1><p>The page could not be processed. Try again later.</p><a class="button" href="/explore">Explore vaccines</a></section>`) }, url.pathname);
     }
     return;
   }
@@ -673,7 +678,7 @@ const server = createServer(async (request, response) => {
   // POST-only paths answer GET with 405 too, so a browser's stray GET is explicit rather than a misleading 404.
   if (method !== "GET" || (postPaths.has(url.pathname) && !getAndPostPaths.has(url.pathname))) {
     response.writeHead(405, {
-      ...securityHeaders,
+      ...responseSecurityHeaders(request),
       allow: allowFor(url.pathname),
       "content-type": "text/html; charset=utf-8",
       "cache-control": cacheFor(url.pathname),
@@ -690,7 +695,7 @@ const server = createServer(async (request, response) => {
     // Route handlers already map registry failures. Anything left is an internal fault, reported without detail.
     page = { status: 500, html: layout("Marketplace error", `<section class="notice error" role="alert"><h1>Marketplace error</h1><p>The page could not be rendered. Try again later.</p><a class="button" href="/explore">Explore vaccines</a></section>`) };
   }
-  write(response, page, url.pathname);
+  write(request, response, page, url.pathname);
 });
 
 server.listen(port, host, () => {
