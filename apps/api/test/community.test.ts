@@ -41,7 +41,11 @@ test("seeding writes validated events once per organization in one locked transa
       if (sql.includes("SELECT 1 FROM immunenet.memberships")) return { rowCount: 1, rows: [{}] };
       if (sql.includes("SELECT last_sequence")) return { rowCount: 1, rows: [{ last_sequence: cursor }] };
       if (sql.includes("SELECT event_id FROM immunenet.fix_events")) return { rowCount: eventIds.size, rows: [...eventIds].map((event_id) => ({ event_id })) };
-      if (sql.includes("INSERT INTO immunenet.fix_events")) { eventIds.add(String(values[2])); return { rowCount: 1, rows: [] }; }
+      if (sql.includes("INSERT INTO immunenet.fix_events")) {
+        const ids = Array.isArray(values[3]) ? values[3] : [values[2]];
+        for (const id of ids) eventIds.add(String(id));
+        return { rowCount: ids.length, rows: [] };
+      }
       if (sql.includes("UPDATE immunenet.fix_cursors")) cursor = String(values[1]);
       return { rowCount: 1, rows: [] };
     },
@@ -51,6 +55,7 @@ test("seeding writes validated events once per organization in one locked transa
   assert.deepEqual(await seedCommunityFixesForOrg(pool, "org-1", "user-1"), { seeded: 2, skipped: 0, total: 2 });
   assert.deepEqual(await seedCommunityFixesForOrg(pool, "org-1", "user-1"), { seeded: 0, skipped: 2, total: 2 });
   assert.equal(eventIds.size, 2);
+  assert.equal(queries.filter((query) => query.includes("INSERT INTO immunenet.fix_events")).length, 1);
   assert.equal(queries.filter((query) => query === "BEGIN").length, 2);
   assert.equal(queries.filter((query) => query === "COMMIT").length, 2);
   assert.equal(queries.filter((query) => query.includes("FOR UPDATE")).length, 2);

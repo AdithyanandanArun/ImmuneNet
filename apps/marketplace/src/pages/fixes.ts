@@ -18,11 +18,30 @@ function queryFor(url: URL): URLSearchParams {
   return query;
 }
 
+const FIXES_PER_PAGE = 50;
+
+function parsePage(raw: string | null): number {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 ? n : 1;
+}
+
+function pageHref(filters: URLSearchParams, page: number): string {
+  const next = new URLSearchParams(filters);
+  if (page > 1) next.set("page", String(page));
+  else next.delete("page");
+  return next.size ? `/fixes?${next}` : "/fixes";
+}
+
 export async function fixesPage(url: URL): Promise<Page> {
   const filters = queryFor(url);
   try {
     const { data } = await registryGet<FixListing>(`/api/v1/community/fixes${filters.size ? `?${filters}` : ""}`);
-    const items = Array.isArray(data.items) ? data.items : [];
+    const allItems = Array.isArray(data.items) ? data.items : [];
+    const totalFiltered = data.filtered ?? allItems.length;
+    const totalPages = Math.max(1, Math.ceil(allItems.length / FIXES_PER_PAGE));
+    const currentPage = Math.min(parsePage(url.searchParams.get("page")), totalPages);
+    const start = (currentPage - 1) * FIXES_PER_PAGE;
+    const items = allItems.slice(start, start + FIXES_PER_PAGE);
     const stacks = Array.isArray(data.stacks) ? data.stacks : [];
     const difficulties = Array.isArray(data.difficulties) ? data.difficulties : [];
     const licenses = Array.isArray(data.licenses) ? data.licenses : [];
@@ -36,6 +55,8 @@ export async function fixesPage(url: URL): Promise<Page> {
         ${prUrl ? `<a class="quiet-link source-link" href="${escapeHtml(prUrl)}" target="_blank" rel="noopener noreferrer">View PR #${escapeHtml(item.prNumber)} on GitHub <span aria-hidden="true">↗</span></a>` : `<p class="muted">No safe HTTP or HTTPS pull request link was supplied.</p>`}
       </article>`;
     }).join("");
+    const rangeLabel = totalPages > 1 ? ` · Showing ${start + 1}–${start + items.length} (Page ${currentPage} of ${totalPages})` : "";
+    const pager = totalPages > 1 ? `<nav class="pager" aria-label="Fix library pagination">${currentPage > 1 ? `<a class="button" href="${escapeHtml(pageHref(filters, currentPage - 1))}">← Previous</a>` : ""}<span class="muted">Page ${currentPage} of ${totalPages}</span>${currentPage < totalPages ? `<a class="button" href="${escapeHtml(pageHref(filters, currentPage + 1))}">Next →</a>` : ""}</nav>` : "";
     const body = `<section class="page-heading fix-heading"><p class="eyebrow">OPEN SOURCE · VERIFIED REPAIRS</p><h1>Community fix library</h1><p class="lead">Practical fixes drawn from real, permissively licensed open-source pull requests.</p><div class="identity-row"><span class="status verified">${escapeHtml(data.total ?? 0)} verified fixes</span><span class="status neutral">${licenses.length} licenses</span><a class="button" href="/signup">Sign up &amp; connect MCP</a></div></section>
       <section class="filter-panel" aria-labelledby="fix-filter-title"><h2 id="fix-filter-title">Find a fix</h2><form action="/fixes" method="get" role="search">
         <label class="query-label">Search symptoms, causes, repositories, or tags<input name="q" value="${escapeHtml(filters.get("q"))}" placeholder="e.g. stale async completion" autocomplete="off"></label>
@@ -44,7 +65,7 @@ export async function fixesPage(url: URL): Promise<Page> {
         <label>License<select name="license"><option value="">Any license</option>${licenses.map((value) => `<option value="${escapeHtml(value)}"${filters.get("license") === value ? " selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></label>
         <button class="button" type="submit">Apply filters</button>
       </form></section>
-      <section class="results" aria-labelledby="community-fixes-title"><div class="section-head"><h2 id="community-fixes-title">${escapeHtml(data.filtered ?? items.length)} fixes</h2>${filters.size ? `<a class="quiet-link" href="/fixes">Clear filters</a>` : ""}</div>${cards || `<div class="empty-state"><span class="empty-mark" aria-hidden="true">—</span><h3>No fixes found</h3><p>Try broader search terms or clear the filters.</p></div>`}</section>`;
+      <section class="results" aria-labelledby="community-fixes-title"><div class="section-head"><h2 id="community-fixes-title">${escapeHtml(totalFiltered)} fixes${escapeHtml(rangeLabel)}</h2>${filters.size ? `<a class="quiet-link" href="/fixes">Clear filters</a>` : ""}</div>${cards || `<div class="empty-state"><span class="empty-mark" aria-hidden="true">—</span><h3>No fixes found</h3><p>Try broader search terms or clear the filters.</p></div>`}${pager}</section>`;
     return { status: 200, html: layout("Community fix library", body, "fixes") };
   } catch (error) {
     if (error instanceof RegistryError && error.status === 422) return { status: 422, html: layout("Invalid filter", '<section class="notice"><h1>Invalid filter</h1><a class="button" href="/fixes">Clear filters</a></section>', "fixes") };

@@ -109,3 +109,47 @@ test("community import requires CSRF and forwards the authenticated session", as
   assert.equal(imported.location, "/account?flash=community-imported");
   assert.ok(apiCalls.some((call) => call.path === "/api/v1/community/import" && call.session === decodeURIComponent(sessionCookie!)));
 });
+
+test("GET /fixes paginates lists above 50 items and preserves filters", async () => {
+  const originalItems = listing.items;
+  const originalTotal = listing.total;
+  const originalFiltered = listing.filtered;
+  try {
+    listing.items = Array.from({ length: 65 }, (_, index) => ({
+      eventId: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      id: `sha256:${String(index + 1).padStart(64, "0")}`,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      stack: "Node.js",
+      difficulty: "common-ai-trap",
+      repo: `owner/repo-${index + 1}`,
+      license: "MIT",
+      prNumber: index + 1,
+      sourceUrl: `https://github.com/owner/repo-${index + 1}/pull/${index + 1}`,
+      tags: ["async"],
+      fix: fix(`Paginated Fix ${index + 1}`),
+    }));
+    listing.total = 65;
+    listing.filtered = 65;
+
+    const page1 = await call(marketplace.base, "/fixes?stack=Node.js");
+    assert.equal(page1.status, 200);
+    assert.match(page1.body, /65 fixes · Showing 1–50 \(Page 1 of 2\)/);
+    assert.match(page1.body, /Paginated Fix 1</);
+    assert.match(page1.body, /Paginated Fix 50</);
+    assert.doesNotMatch(page1.body, /Paginated Fix 51</);
+    assert.match(page1.body, /href="\/fixes\?stack=Node\.js&amp;page=2"/);
+
+    const page2 = await call(marketplace.base, "/fixes?stack=Node.js&page=2");
+    assert.equal(page2.status, 200);
+    assert.match(page2.body, /65 fixes · Showing 51–65 \(Page 2 of 2\)/);
+    assert.match(page2.body, /Paginated Fix 51</);
+    assert.match(page2.body, /Paginated Fix 65</);
+    assert.doesNotMatch(page2.body, /Paginated Fix 50</);
+    assert.match(page2.body, /href="\/fixes\?stack=Node\.js"/);
+  } finally {
+    listing.items = originalItems;
+    listing.total = originalTotal;
+    listing.filtered = originalFiltered;
+  }
+});
+

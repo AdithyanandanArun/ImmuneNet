@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { digestJson, fixEventIdPattern } from "@immunenet/protocol";
 import { parseFixEvent } from "../apps/api/src/fix-sync.ts";
 
-const minimumItems = 50;
+const minimumItems = 250;
 const stacks = ["TypeScript / Node", "React / Frontend", "Postgres / DB", "Python / Backend", "Systems / Infra"];
 const difficulties = ["common-ai-trap", "niche"];
 const licenses = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unlicense"];

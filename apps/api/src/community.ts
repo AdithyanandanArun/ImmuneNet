@@ -83,18 +83,34 @@ export async function seedCommunityFixesForOrg(db: Pool, orgId: string, userId: 
     const existing = await client.query<{ event_id: string }>("SELECT event_id FROM immunenet.fix_events WHERE org_id=$1", [orgId]);
     const existingIds = new Set(existing.rows.map((row) => row.event_id));
     let sequence = BigInt(cursor?.last_sequence ?? "0");
-    let seeded = 0;
+    const sequences: string[] = [];
+    const eventIds: string[] = [];
+    const fixIds: string[] = [];
+    const payloadDigests: string[] = [];
+    const payloads: string[] = [];
     for (const item of items) {
       if (existingIds.has(item.eventId)) continue;
       const event = { eventId: item.eventId, type: "save" as const, id: item.id, createdAt: item.createdAt, fix: item.fix };
       const payloadDigest = digestJson(event);
       const payload = canonicalJson(event);
       sequence += 1n;
-      await client.query("INSERT INTO immunenet.fix_events(org_id,sequence,event_id,actor_id,event_type,fix_id,payload_digest,payload) VALUES($1,$2,$3,$4,'save',$5,$6,$7::jsonb)", [orgId, sequence.toString(), event.eventId, userId, event.id, payloadDigest, payload]);
+      sequences.push(sequence.toString());
+      eventIds.push(event.eventId);
+      fixIds.push(event.id);
+      payloadDigests.push(payloadDigest);
+      payloads.push(payload);
       existingIds.add(item.eventId);
-      seeded++;
     }
-    if (seeded) await client.query("UPDATE immunenet.fix_cursors SET last_sequence=$2 WHERE org_id=$1", [orgId, sequence.toString()]);
+    const seeded = sequences.length;
+    if (seeded) {
+      await client.query(
+        `INSERT INTO immunenet.fix_events(org_id,sequence,event_id,actor_id,event_type,fix_id,payload_digest,payload)
+         SELECT $1::uuid, seq, eid, $2::uuid, 'save', fid, pdig, pay
+         FROM unnest($3::bigint[], $4::uuid[], $5::text[], $6::text[], $7::jsonb[]) AS t(seq, eid, fid, pdig, pay)`,
+        [orgId, userId, sequences, eventIds, fixIds, payloadDigests, payloads],
+      );
+      await client.query("UPDATE immunenet.fix_cursors SET last_sequence=$2 WHERE org_id=$1", [orgId, sequence.toString()]);
+    }
     await client.query("COMMIT");
     return { seeded, skipped: items.length - seeded, total: items.length };
   } catch (error) {
