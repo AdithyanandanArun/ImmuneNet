@@ -98,6 +98,12 @@ export function inferTestCommand(root: string, testFiles: readonly string[]): st
     let pkg: { devDependencies?: Record<string, string>; dependencies?: Record<string, string> } = {};
     try { pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")); } catch { /* invalid manifest */ }
     const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+    // Projects often mix runners (undici: node:test plus a jest subtree), so the test file's own imports decide first.
+    const sources = files.map(file => { try { return readFileSync(join(root, file), "utf8"); } catch { return ""; } }).join("\n");
+    if (/from ["']node:test["']|require\(["']node:test["']\)|from ["']test["']/.test(sources)) return ["node", "--test", ...files];
+    if (/from ["']vitest["']/.test(sources) && deps.vitest) return ["node_modules/.bin/vitest", "run", ...files];
+    if (/from ["']@jest\/globals["']/.test(sources) && deps.jest) return ["node_modules/.bin/jest", "--ci", ...files];
+    if (/require\(["'](?:tap|tape)["']\)|from ["'](?:tap|tape)["']/.test(sources)) return ["node", ...files];
     // Installed binaries run directly: the sandbox has no network, so nothing may be fetched on demand.
     if (deps.vitest) return ["node_modules/.bin/vitest", "run", ...files];
     if (deps.jest) return ["node_modules/.bin/jest", "--ci", ...files];
