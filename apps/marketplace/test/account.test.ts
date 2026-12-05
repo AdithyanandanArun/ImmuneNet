@@ -18,7 +18,8 @@ const EMAIL = `owner-${randomBytes(4).toString("hex")}@example.test`;
 const SECRET_SESSIONS: string[] = [];
 const MINTED_KEYS: string[] = [];
 
-type Org = { id: string; slug: string };
+type Org = { id: string; slug: string; kind: "personal" | "team"; shareFixesToCommunity: boolean };
+type DeviceAuth = { userCode: string; clientLabel: string; status: "pending" | "approved" | "denied"; orgId?: string };
 type User = { id: string; email: string; password: string; displayName: string; githubLogin?: string; memberships: Map<string, string>; activeOrgId: string | null };
 type Key = { id: string; orgId: string; label: string; tokenPrefix: string; raw: string; scopes: string[]; createdAt: string; lastUsedAt: string | null; revokedAt: string | null };
 type Logged = { method: string; path: string; session: string | undefined; body: unknown };
@@ -29,9 +30,16 @@ const users = new Map<string, User>();
 const sessions = new Map<string, string>();
 const orgs = new Map<string, Org>();
 const keys = new Map<string, Key>();
+const devices = new Map<string, DeviceAuth>([
+  ["ABCD-EFGH", { userCode: "ABCD-EFGH", clientLabel: "CLI (dev-laptop)", status: "pending" }],
+  ["WXYZ-1234", { userCode: "WXYZ-1234", clientLabel: "CLI (other-box)", status: "pending" }],
+]);
 const apiLog: Logged[] = [];
 
-const orgsFor = (user: User) => [...user.memberships].map(([id, role]) => ({ id, slug: orgs.get(id)!.slug, role }));
+const orgsFor = (user: User) => [...user.memberships].map(([id, role]) => {
+  const org = orgs.get(id)!;
+  return { id, slug: org.slug, role, kind: org.kind, shareFixesToCommunity: org.shareFixesToCommunity };
+});
 const sessionBody = (user: User, token: string) => ({
   sessionToken: token,
   expiresAt: "2030-01-01T00:00:00.000Z",
@@ -68,7 +76,8 @@ function apiRoute(request: IncomingMessage, path: string, search: URLSearchParam
     const user: User = { id: randomUUID(), email, password, displayName: String(body?.displayName ?? email.split("@")[0]), memberships: new Map(), activeOrgId: null };
     users.set(user.id, user);
     if (body?.orgSlug) {
-      const org = { id: randomUUID(), slug: String(body.orgSlug) };
+      const kind = body?.orgKind === "team" ? "team" : "personal";
+      const org: Org = { id: randomUUID(), slug: String(body.orgSlug), kind, shareFixesToCommunity: kind === "personal" };
       orgs.set(org.id, org);
       user.memberships.set(org.id, "admin");
       user.activeOrgId = org.id;
@@ -104,12 +113,47 @@ function apiRoute(request: IncomingMessage, path: string, search: URLSearchParam
     const user = sessionUser(request);
     if (!user) return UNAUTHORIZED;
     const slug = String(body?.slug ?? "");
+    const kind = body?.kind === "personal" ? "personal" : "team";
     if ([...orgs.values()].some((org) => org.slug === slug)) return { status: 409, body: { code: "SLUG_TAKEN", message: "slug taken" } };
-    const org = { id: randomUUID(), slug };
+    const org: Org = { id: randomUUID(), slug, kind, shareFixesToCommunity: kind === "personal" };
     orgs.set(org.id, org);
     user.memberships.set(org.id, "admin");
     user.activeOrgId ??= org.id;
-    return { status: 201, body: { org: { id: org.id, slug, role: "admin" }, activeOrgId: user.activeOrgId } };
+    return { status: 201, body: { org: { id: org.id, slug, role: "admin", kind, shareFixesToCommunity: org.shareFixesToCommunity }, activeOrgId: user.activeOrgId } };
+  }
+  if (method === "POST" && path === "/api/v1/auth/org-sharing") {
+    const user = sessionUser(request);
+    if (!user) return UNAUTHORIZED;
+    const orgId = String(body?.orgId ?? "");
+    const org = orgs.get(orgId);
+    if (!org || !user.memberships.has(orgId)) return { status: 403, body: { code: "FORBIDDEN", message: "not a member" } };
+    org.shareFixesToCommunity = Boolean(body?.shareFixesToCommunity);
+    return { status: 200, body: { orgId, shareFixesToCommunity: org.shareFixesToCommunity } };
+  }
+  if (method === "GET" && path === "/api/v1/auth/device") {
+    const user = sessionUser(request);
+    if (!user) return UNAUTHORIZED;
+    const code = String(search.get("code") ?? "");
+    const entry = devices.get(code);
+    if (!entry) return { status: 404, body: { code: "DEVICE_CODE_INVALID", message: "not found" } };
+    return { status: 200, body: { userCode: entry.userCode, clientLabel: entry.clientLabel, status: entry.status, expiresAt: "2030-01-01T00:00:00.000Z" } };
+  }
+  if (method === "POST" && path === "/api/v1/auth/device/approve") {
+    const user = sessionUser(request);
+    if (!user) return UNAUTHORIZED;
+    const entry = devices.get(String(body?.userCode ?? ""));
+    if (!entry || entry.status !== "pending") return { status: 404, body: { code: "DEVICE_CODE_INVALID", message: "invalid" } };
+    if (body?.approve === false) {
+      entry.status = "denied";
+      return { status: 200, body: { status: "denied" } };
+    }
+    const orgId = String(body?.orgId ?? "");
+    const org = orgs.get(orgId);
+    if (!org || !user.memberships.has(orgId)) return { status: 403, body: { code: "ORG_FORBIDDEN", message: "not a member" } };
+    entry.status = "approved";
+    entry.orgId = orgId;
+    user.activeOrgId = orgId;
+    return { status: 200, body: { status: "approved", org: { id: org.id, slug: org.slug, role: "admin", kind: org.kind, shareFixesToCommunity: org.shareFixesToCommunity } } };
   }
   if (method === "POST" && path === "/api/v1/auth/active-org") {
     const user = sessionUser(request);
@@ -389,7 +433,7 @@ describe("signup, login, and sessions", () => {
     assert.ok(state.session);
     SECRET_SESSIONS.push(state.session);
     const register = apiLog.find((entry) => entry.path === "/api/v1/auth/register");
-    assert.deepEqual(register?.body, { email: EMAIL, password: PASSWORD, displayName: "Ada Owner", orgSlug: "acme-eng" });
+    assert.deepEqual(register?.body, { email: EMAIL, password: PASSWORD, displayName: "Ada Owner", orgSlug: "acme-eng", orgKind: "personal" });
   });
 
   test("a duplicate signup shows an inline message instead of a stack or upstream body", async () => {
@@ -454,13 +498,15 @@ describe("signup, login, and sessions", () => {
     assert.match(reply.body, /Ada Owner/);
     assert.match(reply.body, /acme-eng/);
     assert.match(reply.body, /Active org/);
-    assert.match(reply.body, /API tokens/);
-    assert.match(reply.body, /No API keys yet/);
+    assert.match(reply.body, /Personal/);
+    assert.match(reply.body, /Sharing ON/);
+    assert.match(reply.body, /No connected devices or API keys yet/);
     assert.match(reply.body, /MCP quickstart/);
-    assert.ok(reply.body.includes("npx immunenet init --mcp --hooks"));
-    assert.ok(reply.body.includes("npx immunenet doctor --mcp"));
+    assert.ok(reply.body.includes("npm install -g immunenet"));
+    assert.ok(reply.body.includes("immunenet auth login"));
+    assert.ok(reply.body.includes("immunenet init --mcp --hooks"));
+    assert.ok(reply.body.includes("immunenet doctor --mcp"));
     assert.match(reply.body, /Hosted SIE proxy active/);
-    assert.ok(reply.body.includes("&lt;YOUR_API_TOKEN&gt;"));
     assert.match(reply.body, /action="\/logout"/);
     assert.ok(!reply.body.includes("Copy this key now"));
     const me = apiLog.filter((entry) => entry.path === "/api/v1/auth/me").at(-1);
@@ -471,7 +517,7 @@ describe("signup, login, and sessions", () => {
   test("the account page is never cached and its nav entry is reachable", async () => {
     const reply = await call(main.base, "/account", { cookies: { immunenet_session: state.session! } });
     assert.equal(reply.headers.get("cache-control"), "no-store");
-    assert.match(reply.body, /href="\/account"[^>]*>API keys</);
+    assert.match(reply.body, /href="\/account"[^>]*>Account</);
   });
 });
 
@@ -482,12 +528,15 @@ describe("organizations and API keys", () => {
     const bad = await call(main.base, "/account/orgs", { method: "POST", cookies: withSession(), form: { _csrf: state.csrf!, slug: "Bad Slug!" } });
     assert.equal(bad.status, 422);
     assert.match(bad.body, /lowercase letters, digits, or dashes/);
-    const reply = await call(main.base, "/account/orgs", { method: "POST", cookies: withSession(), form: { _csrf: state.csrf!, slug: "widgets-lab" } });
+    const reply = await call(main.base, "/account/orgs", { method: "POST", cookies: withSession(), form: { _csrf: state.csrf!, slug: "widgets-lab", kind: "team" } });
     assert.equal(reply.status, 303);
     assert.equal(reply.location, "/account?flash=org-created");
     const page = await call(main.base, "/account?flash=org-created", { cookies: withSession() });
     assert.match(page.body, /Organization created/);
     assert.match(page.body, /widgets-lab/);
+    assert.match(page.body, /Team/);
+    assert.match(page.body, />Private</);
+    assert.match(page.body, /Turn sharing on/);
     assert.match(page.body, /aria-label="Switch to widgets-lab"/);
   });
 
@@ -505,6 +554,51 @@ describe("organizations and API keys", () => {
     assert.match(after.body, /Active org · widgets-lab/);
     const switched = apiLog.filter((entry) => entry.path === "/api/v1/auth/active-org").at(-1);
     assert.deepEqual(switched?.body, { orgId: state.orgId });
+  });
+
+  test("toggling community sharing requires CSRF and updates organization sharing setting", async () => {
+    const forged = await call(main.base, "/account/org-sharing", { method: "POST", cookies: withSession(), form: { orgId: state.orgId!, share: "1" } });
+    assert.equal(forged.status, 403);
+    const reply = await call(main.base, "/account/org-sharing", { method: "POST", cookies: withSession(), form: { _csrf: state.csrf!, orgId: state.orgId!, share: "1" } });
+    assert.equal(reply.status, 303);
+    assert.equal(reply.location, "/account?flash=sharing-updated");
+    const toggleCall = apiLog.filter((entry) => entry.path === "/api/v1/auth/org-sharing").at(-1);
+    assert.deepEqual(toggleCall?.body, { orgId: state.orgId, shareFixesToCommunity: true });
+    // Toggle back off for the team org
+    const off = await call(main.base, "/account/org-sharing", { method: "POST", cookies: withSession(), form: { _csrf: state.csrf!, orgId: state.orgId!, share: "0" } });
+    assert.equal(off.status, 303);
+  });
+
+  test("device browser login redirects unauthenticated visitors, then approves and denies codes with org selection", async () => {
+    const anon = await call(main.base, "/auth/device?code=ABCD-EFGH");
+    assert.equal(anon.status, 303);
+    assert.equal(anon.location, "/login?next=%2Fauth%2Fdevice%3Fcode%3DABCD-EFGH");
+
+    const prompt = await call(main.base, "/auth/device?code=ABCD-EFGH", { cookies: withSession() });
+    assert.equal(prompt.status, 200);
+    assert.equal(prompt.headers.get("cache-control"), "no-store");
+    assert.match(prompt.body, /ABCD-EFGH/);
+    assert.match(prompt.body, /CLI \(dev-laptop\)/);
+    assert.match(prompt.body, /acme-eng/);
+    assert.match(prompt.body, /widgets-lab/);
+
+    const approved = await call(main.base, "/auth/device", {
+      method: "POST",
+      cookies: withSession(),
+      form: { _csrf: state.csrf!, userCode: "ABCD-EFGH", orgId: state.orgId!, decision: "approve" },
+    });
+    assert.equal(approved.status, 200);
+    assert.match(approved.body, /CLI AUTHORIZED/);
+    assert.match(approved.body, /widgets-lab/);
+    assert.match(approved.body, /Community sharing is OFF/);
+
+    const denied = await call(main.base, "/auth/device", {
+      method: "POST",
+      cookies: withSession(),
+      form: { _csrf: state.csrf!, userCode: "WXYZ-1234", decision: "deny" },
+    });
+    assert.equal(denied.status, 200);
+    assert.match(denied.body, /Sign-in cancelled/);
   });
 
   test("minting without a CSRF token is refused", async () => {
@@ -526,7 +620,7 @@ describe("organizations and API keys", () => {
     assert.ok(reply.body.includes(raw), "the raw key is shown in the reveal block");
     assert.ok(reply.body.includes(`export IMMUNENET_API_URL="${api.base}"`));
     assert.ok(reply.body.includes(`export IMMUNENET_API_TOKEN="${raw}"`));
-    assert.match(reply.body, /npx immunenet init --mcp --hooks/);
+    assert.match(reply.body, /immunenet init --mcp --hooks/);
     assert.ok(!reply.setCookies.some((line) => line.includes(raw)));
     const minted = apiLog.filter((entry) => entry.path === "/api/v1/tokens" && entry.method === "POST").at(-1);
     assert.deepEqual(minted?.body, { label: "laptop-claude-code" });
@@ -553,7 +647,7 @@ describe("organizations and API keys", () => {
     assert.equal(reply.status, 303);
     assert.equal(reply.location, "/account?flash=token-revoked");
     const page = await call(main.base, "/account?flash=token-revoked", { cookies: withSession() });
-    assert.match(page.body, /API key revoked/);
+    assert.match(page.body, /Session\/API key revoked/);
     assert.match(page.body, /status danger">revoked</);
     assert.ok(!page.body.includes(`name="tokenId" value="${state.keyId}"`), "revoked keys carry no revoke form");
   });

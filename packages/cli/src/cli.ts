@@ -14,12 +14,16 @@ import { draftFromManifest, extractSourceClaims, importDraft, importSource, Sour
 import { startMcpServer } from "@immunenet/mcp";
 import { configureFixSync, resolveHostedSieEnvironment } from "@immunenet/mcp/fix-sync";
 import { digestJson, parseManifest } from "@immunenet/protocol";
+import { runAuthCommand } from "./auth.ts";
 import { initMcpOnboarding, inspectAgentConfig, parseMcpClient } from "./init-mcp.ts";
 import { syncLocalRegistry } from "./registry.ts";
 import { evolvePlan, initLock, replayEvidence, verifyRepairPlan } from "./workflows.ts";
 
 const help = `Usage: immunenet <command> [options]
 
+  auth login [--no-browser]                   Sign in via your browser and select an organization
+  auth status [--json]                        Show your active account, organization, and sharing mode
+  auth logout                                 Revoke your saved CLI session and remove local credentials
   mcp                                         Start the fix memory MCP server over stdio
   init [--repo <path>] [--force]              Create an empty immunenet.lock.json
   init --mcp [--repo <path>]                  Add fix memory MCP config and agent guidance
@@ -67,7 +71,7 @@ interface McpReport {
 type SyncState =
   | { state: "unset" }
   | { state: "invalid"; message: string }
-  | { state: "ready"; endpoint: URL; token: string; namespace: string };
+  | { state: "ready"; endpoint: URL; token: string; namespace: string; source: "env" | "auth-file"; orgSlug?: string };
 
 const MCP_PROBE_TIMEOUT_MS = 2_000;
 
@@ -200,10 +204,13 @@ async function checkSie(env: NodeJS.ProcessEnv): Promise<McpCheck> {
 
 async function checkTeamSync(sync: SyncState): Promise<McpCheck[]> {
   if (sync.state === "unset") {
-    return [{ id: "sync:config", status: "ok", message: "team sync not configured; fix memory stays local" }];
+    return [{ id: "sync:config", status: "ok", message: "team sync not configured; run immunenet auth login to connect or keep fix memory local" }];
   }
   if (sync.state === "invalid") return [{ id: "sync:config", status: "fail", message: sync.message }];
-  const checks: McpCheck[] = [{ id: "sync:config", status: "ok", message: "IMMUNENET_API_URL and IMMUNENET_API_TOKEN are valid" }];
+  const configMessage = sync.source === "auth-file"
+    ? `signed in via immunenet auth login${sync.orgSlug ? ` (org: ${sync.orgSlug})` : ""}`
+    : "IMMUNENET_API_URL and IMMUNENET_API_TOKEN are valid";
+  const checks: McpCheck[] = [{ id: "sync:config", status: "ok", message: configMessage }];
   const health = await probe(new URL("/healthz", sync.endpoint), {});
   if ("error" in health) {
     checks.push({ id: "sync:healthz", status: "fail", message: `API /healthz unreachable within 2s (${health.error})` });
@@ -278,7 +285,7 @@ async function doctorMcp(repo: string, env: NodeJS.ProcessEnv): Promise<McpRepor
 }
 
 async function main(args: string[]): Promise<void> {
-  if (args.length === 0 || args.includes("--help")) {
+  if (args.length === 0 || (args[0] !== "auth" && (args.includes("--help") || args.includes("-h")))) {
     console.log(help);
     return;
   }
@@ -290,6 +297,10 @@ async function main(args: string[]): Promise<void> {
 
   const [command, ...rest] = args;
   switch (command) {
+    case "auth": {
+      await runAuthCommand(rest, process.env);
+      return;
+    }
     case "mcp": {
       if (rest.length) throw new Error("Usage: immunenet mcp");
       await startMcpServer();

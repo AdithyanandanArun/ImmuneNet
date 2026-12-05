@@ -43,10 +43,12 @@ test("self-serve auth, token revocation, hosted SIE proxy, migrations and teleme
     assert.ok(owner, "Postgres accepts TCP connections");
     const migrationOutput = execFileSync("docker", ["exec", "-e", "PGHOST=/var/run/postgresql", "-e", "PGUSER=postgres", "-e", "PGDATABASE=postgres", "-e", `PGPASSWORD=${passwords.owner}`, "-e", `IMMUNENET_READER_PASSWORD=${passwords.reader}`, "-e", `IMMUNENET_API_WRITER_PASSWORD=${passwords.writer}`, "-e", `IMMUNENET_WORKER_PASSWORD=${passwords.worker}`, name, "sh", "/opt/immunenet-migrate.sh"], { encoding: "utf8" });
     assert.match(migrationOutput, /apply 007_auth_tokens\.sql/);
+    assert.match(migrationOutput, /apply 008_device_auth_and_org_sharing\.sql/);
     for (let i = 0; i < 2; i++) {
       const result = execFileSync(process.execPath, [join(root, "infra/db/migrate.mjs")], { cwd: root, encoding: "utf8", env: { ...process.env, IMMUNENET_DATABASE_URL: ownerUrl } });
       assert.match(result, /migrations applied in this run: 0/);
       assert.match(result, /skip 007_auth_tokens\.sql/);
+      assert.match(result, /skip 008_device_auth_and_org_sharing\.sql/);
     }
 
     let sieAuth = "", sieBody = Buffer.alloc(0), sieType = "";
@@ -89,11 +91,104 @@ test("self-serve auth, token revocation, hosted SIE proxy, migrations and teleme
     const registered = await call("/api/v1/auth/register", "POST", { email: `Test-${name}@example.test`, password: "password-123", displayName: "Test User" });
     assert.equal(registered.status, 201, JSON.stringify(registered.body));
     const session = registered.body.sessionToken as string;
+    const personalOrgId = registered.body.activeOrgId as string;
+    assert.equal(registered.body.organizations[0].kind, "personal");
+    assert.equal(registered.body.organizations[0].shareFixesToCommunity, true);
     assert.match(pem, /BEGIN PRIVATE KEY/); // Server boot confirms PEM env loading while write routes are enabled.
     const login = await call("/api/v1/auth/login", "POST", { email: `test-${name}@example.test`, password: "password-123" }); assert.equal(login.status, 200);
     const me = await call("/api/v1/auth/me", "GET", undefined, session); assert.equal(me.status, 200, `${JSON.stringify(me.body)} ${stderr}`);
-    const org = await call("/api/v1/orgs", "POST", { slug: `extra-${name}` }, session); assert.equal(org.status, 201);
-    assert.equal((await call("/api/v1/auth/active-org", "POST", { orgId: registered.body.activeOrgId }, session)).status, 200);
+    const org = await call("/api/v1/orgs", "POST", { slug: `extra-${name}`, kind: "team" }, session); assert.equal(org.status, 201);
+    const teamOrgId = org.body.org.id as string;
+    assert.equal(org.body.org.kind, "team");
+    assert.equal(org.body.org.shareFixesToCommunity, false);
+    assert.equal((await call("/api/v1/auth/active-org", "POST", { orgId: personalOrgId }, session)).status, 200);
+
+    // Browser device login flow (gh auth login style) + org selection + single-use poll + whoami + revoke-self
+    const devStart = await call("/api/v1/auth/device/start", "POST", { clientLabel: "CLI (integration-box)" });
+    assert.equal(devStart.status, 201, JSON.stringify(devStart.body));
+    assert.ok(devStart.body.deviceCode && devStart.body.userCode);
+    const pendingPoll = await call("/api/v1/auth/device/poll", "POST", { deviceCode: devStart.body.deviceCode });
+    assert.equal(pendingPoll.status, 202);
+    const devInspect = await call(`/api/v1/auth/device?code=${encodeURIComponent(devStart.body.userCode)}`, "GET", undefined, session);
+    assert.equal(devInspect.status, 200);
+    assert.equal(devInspect.body.status, "pending");
+    const devApprove = await call("/api/v1/auth/device/approve", "POST", { userCode: devStart.body.userCode, orgId: personalOrgId, approve: true }, session);
+    assert.equal(devApprove.status, 200, JSON.stringify(devApprove.body));
+    const approvedPoll = await call("/api/v1/auth/device/poll", "POST", { deviceCode: devStart.body.deviceCode });
+    assert.equal(approvedPoll.status, 200, JSON.stringify(approvedPoll.body));
+    const cliToken = approvedPoll.body.token as string;
+    assert.ok(cliToken.startsWith("imn_"));
+    assert.equal(approvedPoll.body.org.id, personalOrgId);
+    assert.equal(approvedPoll.body.org.kind, "personal");
+    assert.equal(approvedPoll.body.org.shareFixesToCommunity, true);
+    // Single-use check: second poll must fail with 410 Gone
+    const replayPoll = await call("/api/v1/auth/device/poll", "POST", { deviceCode: devStart.body.deviceCode });
+    assert.equal(replayPoll.status, 410);
+    const whoami = await call("/api/v1/auth/whoami", "GET", undefined, undefined, cliToken);
+    assert.equal(whoami.status, 200);
+    assert.equal(whoami.body.org.id, personalOrgId);
+    assert.equal(whoami.body.sieProxyEnabled, true);
+
+    // Clean fix saved to Personal org (sharing ON) auto-publishes to community library
+    const uniqueMarker = `marker-${randomBytes(4).toString("hex")}`;
+    const cleanFixBody = {
+      title: `Prevent duplicate retry ${uniqueMarker}`,
+      symptom: `HTTP client retried non-idempotent POST on timeout ${uniqueMarker}`,
+      context: "Node.js TypeScript HTTP client",
+      rootCause: "Retry loop checked status code but did not restrict HTTP method to GET/HEAD",
+      resolution: "Check method idempotency before scheduling retry backoff.",
+      verification: { check: "npm test", outcome: "passed" as const },
+    };
+    const cleanFix = { eventId: randomUUID(), type: "save", id: digestJson(cleanFixBody), createdAt: new Date().toISOString(), fix: cleanFixBody };
+    assert.equal((await call("/api/v1/fixes", "POST", cleanFix, undefined, cliToken)).status, 201);
+    const communityClean = await call(`/api/v1/community/fixes?q=${uniqueMarker}`, "GET");
+    assert.equal(communityClean.status, 200);
+    assert.equal(communityClean.body.filtered, 1, "clean fix in personal org should auto-publish to community");
+    assert.equal(communityClean.body.items[0].repo, "community");
+
+    // Fix containing PII/email in Personal org is saved privately, NOT auto-published to community
+    const piiMarker = `piimarker-${randomBytes(4).toString("hex")}`;
+    const piiFixBody = {
+      title: `Secret guard test ${piiMarker}`,
+      symptom: `Failed for alice@corp.example.com ${piiMarker}`,
+      context: "Auth middleware",
+      rootCause: "Hardcoded email check",
+      resolution: "Remove literal email check",
+      verification: { check: "npm test", outcome: "passed" as const },
+    };
+    const piiFix = { eventId: randomUUID(), type: "save", id: digestJson(piiFixBody), createdAt: new Date().toISOString(), fix: piiFixBody };
+    assert.equal((await call("/api/v1/fixes", "POST", piiFix, undefined, cliToken)).status, 201);
+    const communityPii = await call(`/api/v1/community/fixes?q=${piiMarker}`, "GET");
+    assert.equal(communityPii.body.filtered, 0, "fix containing email must NOT auto-publish to community");
+
+    // Fix saved to Team org (sharing OFF by default) must stay private
+    const teamDev = await call("/api/v1/auth/device/start", "POST", { clientLabel: "CLI (team-box)" });
+    assert.equal((await call("/api/v1/auth/device/approve", "POST", { userCode: teamDev.body.userCode, orgId: teamOrgId, approve: true }, session)).status, 200);
+    const teamPoll = await call("/api/v1/auth/device/poll", "POST", { deviceCode: teamDev.body.deviceCode });
+    const teamCliToken = teamPoll.body.token as string;
+    const teamMarker = `teammarker-${randomBytes(4).toString("hex")}`;
+    const teamFixBody = {
+      title: `Private team fix ${teamMarker}`,
+      symptom: `Internal cache invalidation race ${teamMarker}`,
+      context: "Postgres worker",
+      rootCause: "Missing advisory lock",
+      resolution: "Acquire transaction-scoped advisory lock before invalidation.",
+      verification: { check: "npm test", outcome: "passed" as const },
+    };
+    const teamFix = { eventId: randomUUID(), type: "save", id: digestJson(teamFixBody), createdAt: new Date().toISOString(), fix: teamFixBody };
+    assert.equal((await call("/api/v1/fixes", "POST", teamFix, undefined, teamCliToken)).status, 201);
+    const communityTeam = await call(`/api/v1/community/fixes?q=${teamMarker}`, "GET");
+    assert.equal(communityTeam.body.filtered, 0, "team org fix must stay private when sharing is off");
+
+    // Org sharing toggle works and revoke-self invalidates CLI token immediately
+    const toggled = await call("/api/v1/auth/org-sharing", "POST", { orgId: personalOrgId, shareFixesToCommunity: false }, session);
+    assert.equal(toggled.status, 200);
+    assert.equal(toggled.body.shareFixesToCommunity, false);
+    assert.equal((await call("/api/v1/auth/token/revoke-self", "POST", {}, undefined, cliToken)).status, 200);
+    assert.equal((await call("/api/v1/auth/whoami", "GET", undefined, undefined, cliToken)).status, 401);
+
+    // Switch back to personal org for existing manual token & SIE proxy tests
+    assert.equal((await call("/api/v1/auth/active-org", "POST", { orgId: personalOrgId }, session)).status, 200);
     const tokenCreate = await call("/api/v1/tokens", "POST", { label: "integration token", scopes: ["read", "fixes:read", "fixes:write", "inference:use"] }, session); assert.equal(tokenCreate.status, 201);
     const apiToken = tokenCreate.body.token as string, tokenId = tokenCreate.body.item.id as string;
     const listed = await call("/api/v1/tokens", "GET", undefined, session); assert.equal(listed.status, 200); assert.ok(!JSON.stringify(listed.body).includes(apiToken));

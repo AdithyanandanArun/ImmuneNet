@@ -30,7 +30,7 @@ const navigation: [Section, string, string][] = [
   ["jobs", "/jobs", "Run console"],
   ["patches", "/patches", "Repair review"],
   ["publish", "/publish", "Publish"],
-  ["account", "/account", "API keys"],
+  ["account", "/account", "Account"],
 ];
 
 export function layout(title: string, body: string, section?: Section): string {

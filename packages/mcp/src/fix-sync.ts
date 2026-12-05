@@ -1,7 +1,20 @@
 import { createHash } from "node:crypto";
 import { digestJson, fixEventIdPattern, maxFixSequence } from "@immunenet/protocol";
 import * as z from "zod/v4";
+import { readStoredAuth } from "./auth-store.ts";
 import type { FixStore } from "./fix-store.ts";
+
+export {
+  DEFAULT_API_URL,
+  DEFAULT_WEB_URL,
+  deleteStoredAuth,
+  readStoredAuth,
+  resolveAuthFilePath,
+  writeStoredAuth,
+  type StoredAuth,
+  type StoredAuthOrg,
+  type StoredAuthUser,
+} from "./auth-store.ts";
 
 export const fixText = (max: number) => z.string().trim().min(1).max(max).refine(value => value.isWellFormed() && !value.includes("\u0000"));
 export const fixId = z.string().regex(/^sha256:[a-f0-9]{64}$/);
@@ -44,9 +57,18 @@ async function terminalRejection(response: Response) {
 }
 
 export function configureFixSync(env: NodeJS.ProcessEnv = process.env) {
-  const base = env.IMMUNENET_API_URL?.trim();
-  const token = env.IMMUNENET_API_TOKEN?.trim();
-  if (!base && !token) return undefined;
+  let base = env.IMMUNENET_API_URL?.trim();
+  let token = env.IMMUNENET_API_TOKEN?.trim();
+  let source: "env" | "auth-file" = "env";
+  let orgSlug: string | undefined;
+  if (!base && !token) {
+    const stored = readStoredAuth(env);
+    if (!stored) return undefined;
+    base = stored.apiUrl;
+    token = stored.token;
+    source = "auth-file";
+    orgSlug = stored.org?.slug;
+  }
   if (!base || !token) throw new Error("Both IMMUNENET_API_URL and IMMUNENET_API_TOKEN are required");
   const endpoint = new URL("/api/v1/fixes", base);
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
@@ -55,15 +77,15 @@ export function configureFixSync(env: NodeJS.ProcessEnv = process.env) {
     throw new Error("Fix sync requires HTTPS or loopback HTTP, with the token supplied separately");
   }
   const namespace = createHash("sha256").update(endpoint.href).update("\0").update(token).digest("hex").slice(0, 32);
-  return { endpoint, token, namespace };
+  return { endpoint, token, namespace, source, ...(orgSlug ? { orgSlug } : {}) };
 }
 
 export const DEFAULT_HOSTED_SIE_EMBED_MODEL = "Snowflake/snowflake-arctic-embed-l-v2.0";
 export const DEFAULT_HOSTED_SIE_RERANK_MODEL = "Qwen/Qwen3-Reranker-0.6B";
 export const DEFAULT_HOSTED_SIE_EXTRACT_MODEL = "urchade/gliner_multi-v2.1";
 
-// Explicit SIE_* settings always win. Otherwise, IMMUNENET_API_URL and IMMUNENET_API_TOKEN route
-// inference through the authenticated SIE-compatible proxy served by apps/api.
+// Explicit SIE_* settings always win. Otherwise, IMMUNENET_API_URL/IMMUNENET_API_TOKEN or stored CLI auth
+// route inference through the authenticated SIE-compatible proxy served by apps/api.
 export function resolveHostedSieEnvironment(env: NodeJS.ProcessEnv = process.env): {
   env: NodeJS.ProcessEnv;
   hostedProxy: boolean;
@@ -79,7 +101,6 @@ export function resolveHostedSieEnvironment(env: NodeJS.ProcessEnv = process.env
       rerankModel: env.SIE_RERANK_MODEL?.trim(),
     };
   }
-  if (!env.IMMUNENET_API_URL?.trim() || !env.IMMUNENET_API_TOKEN?.trim()) return { env, hostedProxy: false };
   let sync: ReturnType<typeof configureFixSync>;
   try {
     sync = configureFixSync(env);

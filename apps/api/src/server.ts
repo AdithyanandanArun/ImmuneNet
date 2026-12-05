@@ -6,8 +6,8 @@ import pg from "pg";
 import { canonicalJson, digestJson, parseManifest } from "@immunenet/protocol";
 import { RegistryInputError, registryQueries } from "./registry.ts";
 import { FixSyncError, appendFixEvent, parseFixEvent, readFixFeed } from "./fix-sync.ts";
-import { AuthError, handleAuthRoute } from "./auth.ts";
-import { listCommunityFixes } from "./community.ts";
+import { AuthError, handleAuthRoute, revokeSelfToken, whoamiPayload } from "./auth.ts";
+import { listAllCommunityFixes, publishCommunityFix } from "./community.ts";
 import { handleSieProxy, probeSieProxy } from "./sie-proxy.ts";
 import { metrics, normalizeRoute, recordRequest } from "./telemetry.ts";
 
@@ -301,14 +301,18 @@ const server = createServer(async (request, response) => {
     if (request.method === "GET") {
       if (pathname === "/metrics") { response.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(metrics()); return; }
       if (pathname === "/readyz") { const ready = await registry.ready(); const sie = await probeSieProxy(); const ok = ready && sie !== "unavailable"; return reply(response, ok ? 200 : 503, { ready, sieProxy: sie }); }
+      if (pathname === "/api/v1/auth/whoami") {
+        const actor = await authenticate(request, ["read", "fixes:read"]);
+        return reply(response, 200, await whoamiPayload(pool, actor));
+      }
       const authResult = await handleAuthRoute(pool, request, pathname, searchParams);
       if (authResult) return reply(response, authResult.status, authResult.body);
       if (pathname.startsWith("/api/v1/sie/")) { const handled = await handleSieProxy(request, response, pathname, authenticate); if (handled) return; }
       if (pathname === "/healthz") { const ready = await registry.ready(); return reply(response, ready ? 200 : 503, { ready }); }
       if (pathname === "/api/v1/vaccines") return reply(response, 200, await registry.explore(searchParams));
       if (pathname === "/api/v1/community/fixes") {
-        response.setHeader("cache-control", "public, max-age=60");
-        return reply(response, 200, listCommunityFixes(searchParams));
+        response.setHeader("cache-control", "public, max-age=30");
+        return reply(response, 200, await listAllCommunityFixes(pool, searchParams));
       }
       if (pathname === "/api/v1/changes") return reply(response, 200, await registry.changes(searchParams));
       if (pathname === "/api/v1/fixes") {
@@ -332,6 +336,11 @@ const server = createServer(async (request, response) => {
       }
       return reply(response, 404, { code: "NOT_FOUND", message: "Unknown endpoint" });
     }
+    if (request.method === "POST" && pathname === "/api/v1/auth/token/revoke-self") {
+      await authenticate(request, ["read", "fixes:read"]);
+      const rawToken = String(request.headers.authorization ?? "").slice(7);
+      return reply(response, 200, await revokeSelfToken(pool, rawToken));
+    }
     if (request.method === "POST" || request.method === "DELETE") {
       const authResult = await handleAuthRoute(pool, request, pathname, searchParams);
       if (authResult) return reply(response, authResult.status, authResult.body);
@@ -346,6 +355,9 @@ const server = createServer(async (request, response) => {
       const actor = await authenticate(request, "fixes:write");
       const event = parseFixEvent(await jsonBody(request));
       const result = await appendFixEvent(pool, actor.orgId, actor.userId, event);
+      if (!result.duplicate && event.type === "save") {
+        await publishCommunityFix(pool, actor.orgId, event).catch(() => false);
+      }
       return reply(response, result.duplicate ? 200 : 201, { eventId: event.eventId, sequence: result.sequence, duplicate: result.duplicate });
     }
     if (!writesEnabled) return reply(response, 503, { code: "WRITES_DISABLED", message: "This API instance serves read-only routes" });

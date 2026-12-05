@@ -1,20 +1,26 @@
 # ImmuneNet MCP
 
-## Remember and reuse bug fixes
+## Quickstart (browser sign-in, no API keys needed)
 
-Once published, install the CLI from npm. Until then, package and install it from the workspace.
+Install the CLI globally, sign in through your browser (just like `gh auth login`), and add ImmuneNet MCP to your repo:
 
 ```sh
-npm install -g immunenet          # or run once without installing: npx immunenet --version
-immunenet init --mcp --repo /path/to/project
+npm install -g immunenet
+immunenet auth login
+immunenet init --mcp --hooks --repo /path/to/project
+immunenet doctor --mcp --repo /path/to/project
 ```
 
-From a checkout, package and install the local tarball instead.
+- During `immunenet auth login`, your browser opens so you can sign in (or sign up as **Personal** or **Team**) and pick which organization to connect.
+- **Personal organizations** have community sharing **ON** by default (anonymized fixes with secrets/PII stripped are contributed to the public library; you can turn it off anytime in Account settings).
+- **Team organizations** have community sharing **OFF** by default (all saved fixes remain private to your organization).
+- Credentials are stored locally at `~/.config/immunenet/auth.json` (`0600`), so no manual API keys, shell exports, or local Docker/SIE setup are required. Use `immunenet auth status` or `immunenet auth logout` anytime.
+
+From a checkout, package and install the local tarball instead:
 
 ```sh
-npm run pack:cli                  # writes dist/immunenet-0.1.0.tgz
-npm install -g ./dist/immunenet-0.1.0.tgz
-immunenet init --mcp --repo /path/to/project
+npm run pack:cli
+npm install -g ./dist/immunenet-0.2.0.tgz
 ```
 
 Setup registers the installed `immunenet mcp` command and adds project debugging guidance for Claude Code, Codex, and Cursor. Use `--client claude`, `--client codex`, or `--client cursor` to configure one client. Reload the project, trust its configuration in your client, and make sure the client can find the executable on its `PATH`.
@@ -26,7 +32,7 @@ immunenet init --mcp --client claude --hooks --repo /path/to/project
 immunenet doctor --mcp --repo /path/to/project [--json]
 ```
 
-`doctor --mcp` checks the agent files in the repository, the fix database, SIE reachability, and team sync. Each check reports `ok`, `warn`, or `fail`. The command exits 1 only when a check fails. A missing fix database is reported as not initialized. SIE and API probes time out after 2 seconds, and the API token is never printed.
+`doctor --mcp` checks the agent files in the repository, the fix database, SIE reachability, and team sync. Each check reports `ok`, `warn`, or `fail`. The command exits 1 only when a check fails. A missing fix database is reported as not initialized. SIE and API probes time out after 2 seconds, and credentials are never printed.
 
 Set `SIE_BASE_URL` and `SIE_EMBED_MODEL` in your client's environment. For example, use `http://127.0.0.1:18080` and `sentence-transformers/all-MiniLM-L6-v2` with a local SIE deployment. Supply `SIE_API_KEY` through the environment if your provider requires it.
 

@@ -18,6 +18,7 @@
   },
   "exports": {
     ".": "./src/server.ts",
-    "./fix-sync": "./src/fix-sync.ts"
+    "./fix-sync": "./src/fix-sync.ts",
+    "./auth-store": "./src/auth-store.ts"
   }
 }

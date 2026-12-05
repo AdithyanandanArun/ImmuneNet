@@ -55,6 +55,8 @@ services:
         value: Qwen/Qwen3-Reranker-0.6B
       - key: SIE_EXTRACT_MODEL
         value: urchade/gliner_multi-v2.1
+      - key: IMMUNENET_PUBLIC_URL
+        value: https://immunenet-marketplace.onrender.com
       # Optional. Enables GitHub OAuth sign-in. Callback URL:
       # https://<marketplace-host>/auth/github/callback
       - key: GITHUB_CLIENT_ID

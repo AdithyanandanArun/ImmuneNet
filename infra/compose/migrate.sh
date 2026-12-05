@@ -66,7 +66,9 @@ SELECT format('CREATE ROLE immunenet_api_writer LOGIN NOSUPERUSER NOCREATEDB NOC
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'immunenet_api_writer') \gexec
 ALTER ROLE immunenet_api_writer WITH LOGIN PASSWORD :'writer_password';
 GRANT USAGE ON SCHEMA immunenet TO immunenet_api_writer;
-GRANT SELECT, INSERT ON immunenet.users, immunenet.organizations, immunenet.memberships, immunenet.api_tokens, immunenet.user_credentials, immunenet.user_identities, immunenet.user_sessions TO immunenet_api_writer;
+GRANT SELECT, INSERT ON immunenet.users, immunenet.organizations, immunenet.memberships, immunenet.api_tokens, immunenet.user_credentials, immunenet.user_identities, immunenet.user_sessions, immunenet.device_authorizations, immunenet.community_fixes TO immunenet_api_writer;
+GRANT UPDATE (share_fixes_to_community) ON immunenet.organizations TO immunenet_api_writer;
+GRANT UPDATE (status, user_id, org_id, approved_at) ON immunenet.device_authorizations TO immunenet_api_writer;
 GRANT UPDATE (revoked_at, last_used_at) ON immunenet.api_tokens TO immunenet_api_writer;
 GRANT UPDATE (login, email) ON immunenet.user_identities TO immunenet_api_writer;
 GRANT UPDATE (active_org_id), DELETE ON immunenet.user_sessions TO immunenet_api_writer;
