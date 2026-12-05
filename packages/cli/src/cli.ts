@@ -15,6 +15,7 @@ import { startMcpServer } from "@immunenet/mcp";
 import { configureFixSync, resolveHostedSieEnvironment } from "@immunenet/mcp/fix-sync";
 import { runDiscoverCommand } from "./discover.ts";
 import { runGraphCommand, runPropagateCommand } from "./network.ts";
+import { runLibraryCommand } from "./library.ts";
 import { runGuardCommand, runImmunityCommand, runPreflightCommand, writeCiWorkflow } from "./immunity.ts";
 import { digestJson, parseManifest } from "@immunenet/protocol";
 import { runAuthCommand } from "./auth.ts";
@@ -58,6 +59,9 @@ const help = `Usage: immunenet <command> [options]
   propagate [--enable|--disable] [--run]      Match newly synced fixes to this repo and run affected
             [--repo <path>] [--all] [--json]  protections and explorations (opt-in)
   graph [--family <name>] [--json|--dot]      Immunity graph of families, fixes, protections, discoveries
+  library stats [--json]                      Corpus coverage by stack, family, evidence, and gaps
+  library qualify --id <fixId>|--all          Replay upstream regression tests on buggy vs fixed
+          [--sandbox docker|local-unsafe]     revisions (tests run in a network-less container)
   init --ci [--repo <path>]                   Add a GitHub Actions gate that runs immunenet guard
   replay <evidence.json>                      Re-run one recorded sandbox run and compare its output
   repair --plan <plan.json>                   Verify a reviewed repair against its witness and checks
@@ -540,6 +544,10 @@ async function main(args: string[]): Promise<void> {
     }
     case "propagate": {
       process.exitCode = await runPropagateCommand(rest);
+      return;
+    }
+    case "library": {
+      process.exitCode = await runLibraryCommand(rest);
       return;
     }
     case "graph": {

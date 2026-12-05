@@ -28,7 +28,7 @@ const CANONICAL: Record<string, string> = {
 };
 export const canonicalFamily = (family: string) => CANONICAL[family] ?? family;
 
-function fixFamilies(text: string, mechanismFamily?: string) {
+export function fixFamilies(text: string, mechanismFamily?: string) {
   const families = new Set<string>();
   if (mechanismFamily) families.add(canonicalFamily(mechanismFamily));
   for (const family of detectFamilies(text)) families.add(canonicalFamily(family));
