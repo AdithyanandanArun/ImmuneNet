@@ -289,8 +289,9 @@ describe("public landing, Explore, and vaccine pages", () => {
     assert.equal(reply.status, 200);
     assert.match(reply.body, /Regression vaccines/);
     assert.match(reply.body, /Stale completion guard/);
-    for (const href of ['href="/repositories"', 'href="/jobs"', 'href="/patches"', 'href="/publish"']) assert.ok(reply.body.includes(href), `nav link ${href}`);
-    assert.match(reply.body, /aria-current="page">Explore</);
+    // The main nav only advertises the fix-memory product; the registry pages stay reachable by URL.
+    for (const href of ['href="/fixes"', 'href="/#how-it-works"', 'href="/#workspaces"']) assert.ok(reply.body.includes(href), `nav link ${href}`);
+    for (const href of ['href="/repositories"', 'href="/jobs"', 'href="/patches"']) assert.ok(!reply.body.includes(href), `no nav link ${href}`);
     assert.equal(reply.headers.get("cache-control"), "no-cache");
     assert.equal(received.at(-1)?.authorization, undefined);
     assert.equal(registryCalls(), before + 1);

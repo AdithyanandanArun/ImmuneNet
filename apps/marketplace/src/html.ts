@@ -28,9 +28,9 @@ const mark = `<svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M
 
 function footer(): string {
   return `<footer class="site-footer"><div class="footer-top"><div class="footer-brand"><a class="brand" href="/">${mark}<span>ImmuneNet</span></a><p>Shared, verified bug-fix memory for coding agents.</p></div>
-    <nav class="footer-col" aria-label="Explore"><h2>Explore</h2><a href="/fixes">Fix library</a><a href="/repositories">Repositories</a><a href="/jobs">Run console</a><a href="/patches">Repair review</a><a href="/explore">Vaccine registry</a></nav>
+    <nav class="footer-col" aria-label="Product"><h2>Product</h2><a href="/fixes">Fix library</a><a href="/#how-it-works">How it works</a><a href="/#workspaces">Personal &amp; Team</a></nav>
     <nav class="footer-col" aria-label="Workspace"><h2>Workspace</h2>${currentViewer() ? `<a href="/account">Account</a><a href="/account#quickstart">Connect your agent</a>` : `<a href="/signup">Sign up</a><a href="/login">Sign in</a><a href="/account">Account</a>`}</nav>
-    <nav class="footer-col" aria-label="Learn"><h2>Learn</h2><a href="/account#quickstart">Quickstart</a><a href="/publish">Publish a fix</a></nav></div><div class="footer-bottom">© ImmuneNet</div></footer>`;
+    <nav class="footer-col" aria-label="Learn"><h2>Learn</h2><a href="/account#quickstart">Quickstart</a><a href="https://www.npmjs.com/package/immunenet">npm package</a><a href="https://github.com/AdithyanandanArun/ImmuneNet">GitHub</a></nav></div><div class="footer-bottom">© ImmuneNet</div></footer>`;
 }
 
 /** The signed-in user for the current request, if any. Set by the server around each request so every page's nav reflects it. */
@@ -48,8 +48,8 @@ export function layout(title: string, body: string, section?: Section): string {
   const home = section === "home";
   const viewer = viewerContext.getStore();
   const links = home
-    ? `<a href="/#how-it-works">How it works</a><a href="/fixes">Fix library</a><a href="/#workspaces">For teams</a><a href="/explore">Explore</a>`
-    : `<a href="/fixes"${section === "fixes" ? ' aria-current="page"' : ""}>Fix library</a><a href="/explore"${section === "explore" ? ' aria-current="page"' : ""}>Explore</a><a href="/repositories"${section === "repositories" ? ' aria-current="page"' : ""}>Repositories</a><a href="/jobs"${section === "jobs" ? ' aria-current="page"' : ""}>Run console</a><a href="/patches"${section === "patches" ? ' aria-current="page"' : ""}>Repair review</a><a href="/publish"${section === "publish" ? ' aria-current="page"' : ""}>Publish</a><a href="/account"${section === "account" ? ' aria-current="page"' : ""}>Account</a>`;
+    ? `<a href="/#how-it-works">How it works</a><a href="/fixes">Fix library</a><a href="/#workspaces">For teams</a>`
+    : `<a href="/#how-it-works">How it works</a><a href="/fixes"${section === "fixes" ? ' aria-current="page"' : ""}>Fix library</a><a href="/#workspaces">For teams</a>`;
   return `<!doctype html>
 <html lang="en">
 <head>
