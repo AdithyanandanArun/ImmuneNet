@@ -14,17 +14,27 @@ The runner uses the configured `SIE_BASE_URL`, `SIE_EMBED_MODEL`, and `SIE_RERAN
 
 ## Measured result
 
-Measured 2026-12-04 against local SIE using `sentence-transformers/all-MiniLM-L6-v2` (384 dimensions) and `cross-encoder/ms-marco-MiniLM-L-6-v2`; batch size 32, max in-flight 4.
+Measured **2026-12-05** (`results.json`, commit `2363935`) against local SIE using `sentence-transformers/all-MiniLM-L6-v2` (384 dimensions) and `cross-encoder/ms-marco-MiniLM-L-6-v2`; batch size 32, max in-flight 4, with adaptive L3 reranking and shortlist applicability / contradiction filtering enabled.
 
 | Pass | Recall@1 | Recall@3 | MRR | Distractor false positives | Query p50 | Query p95 |
 |---|---:|---:|---:|---:|---:|---:|
-| Cold hybrid + rerank | 24/24 (1.00) | 24/24 (1.00) | 1.00 | 5/12 (41.7%) | 2703.8 ms | 4793.0 ms |
-| Warm hybrid + rerank | 24/24 (1.00) | 24/24 (1.00) | 1.00 | 5/12 (41.7%) | 408.8 ms | 1742.0 ms |
-| Warm dense-only | 24/24 (1.00) | 24/24 (1.00) | 1.00 | 7/12 (58.3%) | 60.0 ms | 90.2 ms |
+| Cold hybrid + adaptive rerank | 24/24 (1.00) | 24/24 (1.00) | 1.00 | **0/12 (0.0%)** | 422.7 ms | 644.5 ms |
+| Warm hybrid + adaptive rerank | 24/24 (1.00) | 24/24 (1.00) | 1.00 | **0/12 (0.0%)** | **304.6 ms** | **431.8 ms** |
+| Warm dense-only | 24/24 (1.00) | 24/24 (1.00) | 1.00 | 2/12 (16.7%) | 60.9 ms | 97.7 ms |
 
-The initial 600-document embedding index warm-up took **12,827.95 ms** across 19 SIE calls. Full hybrid reranking returned a candidate for 5 of 6 same-domain near misses and none of the 6 unrelated queries. The near misses intentionally reuse symptoms that match planted fixes while describing a conflicting cause; this exposes a limit in symptom-led matching. Their rerank scores overlap with positive scores, so a global score cutoff would trade away positive recall without cleanly resolving those cases. No search or SQLite optimization was made: the measured warm reranker path dominates latency, while dense-only search is much faster and SQLite did not emerge as a bottleneck.
+### Comparison against 2026-12-04 baseline
 
-“Cold” is the first query pass after document embedding, with query embeddings uncached. “Warm” repeats the same queries and benefits from SIE's query embedding cache; reranker calls still run. Query timings include lexical lookup, the 600-vector scan, query embedding when uncached, and reranking when enabled. Full per-query outcomes, returned candidates/scores, and model provenance are in `results.json`.
+Before adaptive reranking and root-cause applicability / contradiction filtering (2026-12-04 baseline):
+
+| Pass | Recall@1 | MRR | Distractor false positives | Query p50 | Query p95 |
+|---|---:|---:|---:|---:|---:|
+| Cold hybrid + rerank (baseline) | 24/24 (1.00) | 1.00 | 5/12 (41.7%) | 2703.8 ms | 4793.0 ms |
+| Warm hybrid + rerank (baseline) | 24/24 (1.00) | 1.00 | 5/12 (41.7%) | 408.8 ms | 1742.0 ms |
+| Warm dense-only (baseline) | 24/24 (1.00) | 1.00 | 7/12 (58.3%) | 60.0 ms | 90.2 ms |
+
+With shortlist applicability checking (prerequisite + contradiction detection) and adaptive L3 reranking (capped at top-5 candidates and bypassed on confident top-1 hits), all 6 same-domain near misses and all 6 unrelated distractors are rejected (**0/12 false positives**, down from 5/12) while maintaining **24/24 Recall@1** and cutting warm hybrid p95 latency from **1742.0 ms to 431.8 ms** (**4.0× faster**).
+
+“Cold” is the first query pass after document embedding, with query embeddings uncached. “Warm” repeats the same queries and benefits from SIE's query embedding cache; adaptive reranker calls still run when required. Query timings include lexical lookup, the 600-vector scan, shortlist applicability verification, query embedding when uncached, and reranking when enabled. Full per-query outcomes, returned candidates/scores, and model provenance are in `results.json`.
 
 ## Caveats
 

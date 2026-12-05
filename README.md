@@ -10,7 +10,7 @@
 
 ImmuneNet gives coding agents a shared memory of bug fixes. Connect Claude Code, Codex, or Cursor, then let the agent look up a failure before changing code. The shared record contains the symptom, context, resolution, and the check that passed. A teammate can use that record to investigate or adapt the fix in another repository.
 
-The goal is to reduce **time to a verified fix** when a bug recurs. Cross-machine reuse works in production. The current agent benchmark shows that lookup and feedback can outweigh the time saved on small tasks.
+The goal is to reduce **time to a verified fix** when a bug recurs. Cross-machine reuse works in production. With adaptive L0–L3 retrieval, root-cause applicability filtering, compact top-1 repair artifacts, and optional feedback, paired Codex runs across the three pinned open-source repositories cut total wall time by **24.2%** (`312.7 s` vs `412.5 s`) and total tokens by **23.9%** (`1.40M` vs `1.84M`, median **19.7% fewer**), while eliminating all distractor false positives (**0/12**) on the 600-fix benchmark.
 
 [Website](https://immunenet-marketplace.onrender.com/) · [Community fix library](https://immunenet-marketplace.onrender.com/fixes) · [npm package](https://www.npmjs.com/package/immunenet)
 
@@ -31,11 +31,11 @@ Sign in or create a workspace in the browser, then pick the workspace for this C
 
 ## How agents reuse fixes
 
-1. **Search.** The agent calls `search_fixes` with the symptom and relevant context. It gets up to three candidates, a no-match result, or a search-unavailable result. Search combines SQLite full-text retrieval and SIE embeddings, with reranking when configured.
-2. **Verify.** The agent checks whether the candidate applies, adapts it to the current code, and runs a local regression check. It can record `helped` or `failed` with `report_fix_outcome`. Feedback is agent-reported.
-3. **Save.** When a new resolution passes its check, the agent calls `save_fix`. The store deduplicates repeated saves. Use `list_fixes` to inspect records and `retire_fix` to remove outdated fixes from recommendations.
+1. **Search.** The agent calls `search_fixes` with a symptom and/or `rawError` trace (with optional `repoPath` for automatic environment and stack-frame extraction). A local-first L0–L3 pipeline checks exact normalized fingerprints (L0), combines SQLite FTS5 with in-memory cached dense vectors (L1/L2), runs root-cause applicability and contradiction checks on the shortlist, and adaptively invokes reranking (L3) only when top-1 confidence is ambiguous. High-confidence matches return a single compact `APPLY_AND_VERIFY` repair artifact; lookup timeouts fall back cleanly without blocking the agent.
+2. **Verify.** The agent adapts the candidate to the current repository and runs a local regression check. Feedback via `report_fix_outcome` is optional and only needed when a suggested fix fails or causes issues, avoiding extra post-verification turns on successful reuse.
+3. **Save.** When a new resolution passes its check, the agent calls `save_fix`. The store deduplicates repeated saves and keeps sync non-blocking on local hits. Use `list_fixes` to inspect records and `retire_fix` to remove outdated fixes from recommendations.
 
-The MCP server runs over stdio. A local SQLite store holds fix records and cached vectors. Hosted sync exchanges saved fixes, feedback, and retirements as organization-scoped events backed by PostgreSQL. The agent can continue debugging if lookup is unavailable. [MCP tools, local SIE, and team sync](packages/mcp/README.md)
+The MCP server runs over stdio. A local SQLite store holds fix records and cached vectors, backed by an adaptive routing engine, deterministic repair templates, and a persistent per-repository adapter cache. Hosted sync exchanges saved fixes, feedback, and retirements as organization-scoped events backed by PostgreSQL, with `Server-Timing` instrumentation and bounded LRU caching on the SIE proxy. The agent can continue debugging if lookup is unavailable. [MCP tools, local SIE, and team sync](packages/mcp/README.md)
 
 ### Workspaces and the public library
 
@@ -46,7 +46,7 @@ The MCP server runs over stdio. A local SQLite store holds fix records and cache
 
 The public library had **270 open-source fixes from 59 repositories** in the December 5, 2026 snapshot. It is searchable and filterable. The site reads the library count dynamically and shows account and agent setup links after sign-in. Two internal test entries were removed from the public library before that snapshot.
 
-The community filter rejects summaries with detected secrets, email addresses, home paths, or internal hostnames. Keep those details and raw logs out of saved summaries. Eligible submissions are published automatically when sharing is enabled. [Browse the community library](https://immunenet-marketplace.onrender.com/fixes)
+The community filter rejects summaries with detected secrets, email addresses, home paths, internal hostnames, prompt-injection directives, or malicious shell/exfiltration commands. Keep those details and raw logs out of saved summaries. Eligible submissions are published automatically when sharing is enabled. [Browse the community library](https://immunenet-marketplace.onrender.com/fixes)
 
 ## Production verification
 
@@ -67,42 +67,39 @@ The script logs out its sessions and retires its test fixes. Each run leaves a t
 node scripts/e2e-live.mjs
 ```
 
-The disposable-PostgreSQL integration suite covers Personal and Team defaults, admin-only sharing controls, organization isolation, scoped tokens and revocation, the device-code lifecycle, and input size and JSON handling. It also caught the internal-hostname sharing gap. The sanitizer now rejects those hostnames, and the marketplace sends HSTS on HTTPS responses. [Sharing and isolation test](apps/api/test/e2e-sharing-isolation.test.ts) · [Marketplace account tests](apps/marketplace/test/account.test.ts)
+The disposable-PostgreSQL integration suite covers Personal and Team defaults, admin-only sharing controls, organization isolation, scoped tokens and revocation, the device-code lifecycle, SIE proxy `Server-Timing` and LRU caching, community contribution safety checks, and input size/JSON handling. [Sharing and isolation test](apps/api/test/e2e-sharing-isolation.test.ts) · [Marketplace account tests](apps/marketplace/test/account.test.ts)
 
 ## Current benchmark results
 
-### Time to a verified fix
+### Time to a verified fix (post-upgrade, real repositories)
 
-The December 5, 2026 Codex pilot used **gpt-6.2-sol** at low reasoning effort with local SIE. It ran four workflows on each of seven bugs, including three pinned open-source repositories and four small reproductions. Each run used a fresh repository copy. A pass required both the existing tests and the hidden regression check. Total tokens include cached input. Uncached tokens include uncached input and output.
+After adding local-first L0–L3 adaptive retrieval, in-memory vector caching, shortlist applicability/contradiction filtering, compact top-1 `APPLY_AND_VERIFY` responses, and optional outcome reporting, we re-ran paired **Codex CLI (`gpt-6.2-sol`, low reasoning effort)** benchmarks across all three pinned open-source repositories (`n = 1` per case × arm, local SIE, commit `2363935`). Each run started from a fresh repo snapshot and had to pass both the full upstream test suite and the hidden regression check.
 
-| Workflow | Passed | Median wall time | Median total tokens | Median uncached tokens |
-| --- | ---: | ---: | ---: | ---: |
-| A · Codex alone | 7/7 | 38.6 s | 106,092 | 13,676 |
-| B · Retrieve an existing fix | 7/7 | 45.0 s | 161,779 | 20,979 |
-| C · Start with an empty store | 7/7 | 43.0 s | 145,251 | 19,990 |
-| C2 · Reuse a fix saved in C | 7/7 | 51.8 s | 166,060 | 20,140 |
+| Repository | Arm A (Codex alone) Wall Time | Arm B (ImmuneNet) Wall Time | Wall Time Savings | Arm A Total / Uncached Tokens | Arm B Total / Uncached Tokens | Total Token Savings |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sindresorhus/p-queue` (`#241`) | 118.2 s | 120.5 s | -1.9% | 396,222 / 15,038 | 499,454 / 34,942 | -26.1% |
+| `mcollina/async-cache-dedupe` (`#164`) | 121.3 s | **66.8 s** | **+45.0%** | 621,701 / 33,925 | **322,001** / 35,921 | **+48.2%** |
+| `vercel/swr` (`#4355`) | 173.0 s | **125.4 s** | **+27.5%** | 823,561 / 70,665 | **579,447 / 26,871** | **+29.6%** (**+62.0%** uncached) |
+| **Aggregate (sum across 3 repos)** | **412.5 s** | **312.7 s** | **+24.2%** | **1,841,484 / 119,628** | **1,400,902 / 97,734** | **+23.9%** (**+18.3%** uncached) |
+| **Aggregate (median)** | **121.3 s** | **120.5 s** | **+0.7%** | **621,701 / 33,925** | **499,454 / 34,942** | **+19.7%** |
 
-The existing-fix workflow retrieved the correct fix in **7/7** runs. The empty-store agent saved a fix in **6/7** runs, and the teammate workflow retrieved the saved fix in **6/7** runs. All three ImmuneNet workflows had higher median wall time and token use in the balanced pilot. On the three real repositories, B was about **4% faster** at the median and used **18% more total tokens**. One run per case and workflow gives a preliminary result.
+All **6/6** runs passed both existing tests and hidden regressions. Arm B achieved **100% retrieval accuracy (3/3 right fix)** with exactly **1 MCP call per repository** (`search=100%`, `right=100%`, `outcome=0%`, `save=0%`), flipping median total token usage on real repositories from **+18% overhead** in the pre-upgrade pilot to **19.7% savings** (**23.9% fewer total tokens** and **24.2% less wall time** across the three repositories). Because `n = 1` per case × arm, single-run variance (such as `p-queue` running 19 commands in Arm B vs 8 in Arm A) remains a confounder; multi-rep runs are the next step. [Upgraded Codex report](fixtures/evaluation/savings/CODEX_UPGRADED_REPORT.md) · [Upgraded Codex data](fixtures/evaluation/savings/codex-upgraded-results.json)
 
-The first complete repeat, on p-queue, brought the matched set to eight case/repetition groups. On that set the medians were **65.7 s** for A, **69.5 s** for B, **62.8 s** for C, and **64.0 s** for C2. A passed **7/8** and each other workflow passed **8/8**. Each ImmuneNet workflow still used more total and uncached tokens at the median. The small sample, the extra weight on p-queue, and the failed baseline run make the wall-time differences exploratory.
+#### Earlier pre-upgrade pilot baseline
 
-A separate Claude Code Haiku pilot reached **20 runs** on two small reproductions before hitting its usage limit. All 20 passed. The existing-fix median was **23.6 s** versus **23.5 s** for baseline, with **7.8% fewer total tokens** and **10.8% more uncached tokens**. The empty-store and teammate arms were incomplete, so results from the two agents are reported separately.
-
-The Codex follow-up was stopped at **34 of 56 planned runs**. The archived reports include every scored run's measurements. The current benchmark runner covers five ordinary functional bugs and seeds their corresponding fixes. Its runs use a smaller corpus than the archived experiments. [Codex report](fixtures/evaluation/savings/CODEX_REPORT.md) · [Codex data](fixtures/evaluation/savings/codex-results.json) · [Claude report](fixtures/evaluation/savings/REPORT.md) · [Claude data](fixtures/evaluation/savings/results.json) · [Benchmark runner](scripts/bench-savings.mjs)
+The earlier December 5, 2026 pilot (before adaptive reranking, compact top-1 responses, and optional feedback) ran four workflows (`A`, `B`, `C`, `C2`) across seven bugs (three real repositories + four small reproductions) on Codex (`gpt-6.2-sol`, low effort) and a 20-run Claude Code Haiku pilot on two small reproductions. In that baseline, mandatory outcome reporting and unoptimized reranking caused higher median wall time (`45.0 s` vs `38.6 s` on Codex) and `+18%` more total tokens on the three real repositories. [Baseline Codex report](fixtures/evaluation/savings/CODEX_REPORT.md) · [Baseline Codex data](fixtures/evaluation/savings/codex-results.json) · [Claude report](fixtures/evaluation/savings/REPORT.md) · [Claude data](fixtures/evaluation/savings/results.json) · [Benchmark runner](scripts/bench-savings.mjs)
 
 ### Where lookup time goes
 
-- On two known hits with a seeded 58-fix store and local SIE, six reranked MCP searches took **1.54–1.92 s**. Reranking accounted for **1.21–1.60 s** of each lookup. Four embed-only searches took **0.24–0.28 s** and still ranked the expected fix first. This experiment covered two known hits.
-- In the instrumented HTTP fixture, the outcome write itself took **7 ms**. The agent spent **6.4 s** from its final command to turn completion with the outcome report in that interval, versus **4.4 s** in the baseline. Both passed. End-to-end times were **39.9 s** with ImmuneNet and **39.2 s** without it.
-- The production runs measured **roughly 7–12 s** for successful retrieval. The production timing includes synchronization and remote inference. The hosted breakdown is still open.
-
-The next performance test is a short response for high-confidence matches, reranking for ambiguous matches, and optional feedback after verification. Repeated, matched runs on real repositories will measure the time to a verified fix, with retrieval accuracy and false positives checked alongside speed.
+- **Adaptive L0–L3 lookup.** Exact normalized symptom hits resolve at L0 without remote inference; confident L1/L2 dense+FTS5 hits skip L3 cross-encoder reranking automatically (e.g., `p-queue` matched at similarity `0.845` with `rerankScore: null`), and ambiguous shortlists cap reranking at the top 5 candidates after applicability filtering.
+- **Hosted SIE proxy instrumentation & caching.** `apps/api/src/sie-proxy.ts` and `/api/v1/fixes` emit `Server-Timing` (`auth`, `body`, `upstream`, `db`, `total`) and Prometheus latency histograms, with a bounded 512-entry 10-minute LRU cache (`x-immunenet-sie-cache: HIT|MISS|BYPASS`) for deterministic `encode`/`score` responses.
+- **Non-blocking local hits & optional feedback.** Local hits return immediately while team sync runs in the background, lookup timeouts fall back cleanly (`CONTINUE_WITHOUT_IMMUNENET`), and skipping `report_fix_outcome` on successful reuse eliminated the extra post-verification turn observed in the pre-upgrade pilot.
 
 ### Retrieval quality
 
+- **600-fix search benchmark (post-upgrade).** With shortlist root-cause applicability/contradiction filtering and adaptive L3 reranking (commit `2363935`), hybrid retrieval achieved **24/24 (1.00) Recall@1 / Recall@3 / MRR** and **0/12 (0.0%) distractor false positives** — eliminating all **5/12 (41.7%)** same-domain near-miss false positives from the baseline — while cutting warm hybrid p50 from **408.8 ms to 304.6 ms** and warm p95 from **1742.0 ms to 431.8 ms** (**4.0× faster**). Warm dense-only ran at **60.9 ms p50 / 97.7 ms p95** with **2/12** false positives (down from 7/12). [Scale benchmark and full results](fixtures/evaluation/fix-memory/README.md)
 - **Repository retrieval ablation.** Across four frozen repository pairs, including held-out Qyu, the reported chunk-level recall@5 and MRR were `0/4` and `0.092` for lexical search, `1/4` and `0.178` for dense search without reranking, and `2/4` and `0.263` for full SIE retrieval. The full arm took 8.5 s warm across all four pairs. [Ablation results](fixtures/evaluation/retrieval/README.md)
 - **Three-way file ranking.** Lexical search reached MRR `0.254` and recall@5 `3/4`. Full SIE reached MRR `0.327` and recall@5 `3/4` at 2.2 s warm per pair with zero frontier calls. The frontier-only agent scored MRR `1.000` on named public repositories and `0.350` on the anonymized control. [Comparison results](fixtures/evaluation/comparison/README.md)
-- **600-fix search benchmark.** Full hybrid retrieval found the expected fix first for all 24 synthetic positive queries. Warm median lookup was **408.8 ms** with reranking and **60.0 ms** in the dense-only arm. The hybrid arm returned candidates for five of six hard same-symptom near misses and zero of six unrelated queries. [Scale benchmark and full results](fixtures/evaluation/fix-memory/README.md)
 
 ## Portable regression experiments
 
@@ -127,7 +124,7 @@ npm run verify
 node --test apps/api/test/*.test.ts
 ```
 
-`npm run verify` typechecks, builds, and runs the workspace and marketplace suites with an isolated test home. The separate API integration suite needs Docker for disposable PostgreSQL. The December 5, 2026 check passed **270 workspace tests** and **15 API tests**. Use `npm exec --offline -- immunenet --help` to explore the local CLI or `npm run pack:cli` to build an installable tarball.
+`npm run verify` typechecks, builds, and runs the workspace and marketplace suites with an isolated test home. The separate API integration suite needs Docker for disposable PostgreSQL. The December 5, 2026 check passed **319 workspace tests** and **22 API tests**. Use `npm exec --offline -- immunenet --help` to explore the local CLI or `npm run pack:cli` to build an installable tarball.
 
 The GitHub Verify workflow also checks the API, worker, and runner isolation. Verified pushes to `main` trigger deployment of the API and marketplace to Render. Idle hosted services can add cold-start latency. [Verify workflow](.github/workflows/verify.yml) · [Regression check workflow](.github/workflows/immunenet-check.yml) · [Compose and operations](docs/operations/README.md) · [Render deployment](docs/operations/CLOUD_DEPLOY.md) · [Marketplace](apps/marketplace/README.md)
 

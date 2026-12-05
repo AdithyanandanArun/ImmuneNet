@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "measuredAt": "2026-12-05T16:42:57.776Z",
+  "measuredAt": "2026-12-05T17:04:35.600Z",
   "corpus": {
     "fixes": 600,
     "queries": 36,
@@ -15,14 +15,14 @@
     "maxInflight": 4,
     "cacheEnabled": true,
     "embedDimensions": 384,
-    "embeddingWarmupMs": 13876.031875,
+    "embeddingWarmupMs": 25425.487855,
     "embeddingRequests": {
       "documents": 600,
       "providerCalls": 19,
       "cacheHits": 0,
       "requestLatencyMs": {
-        "p50": 7633,
-        "p95": 13821
+        "p50": 18162,
+        "p95": 25359
       }
     }
   },
@@ -501,8 +501,8 @@
       ]
     },
     "latencyMs": {
-      "p50": 360.13580100000036,
-      "p95": 451.5562229999996
+      "p50": 422.74989800000185,
+      "p95": 644.5498089999965
     }
   },
   "warmHybridRerank": {
@@ -980,8 +980,8 @@
       ]
     },
     "latencyMs": {
-      "p50": 310.53726800000004,
-      "p95": 388.37799099999756
+      "p50": 304.5803519999972,
+      "p95": 431.7935520000028
     }
   },
   "warmDenseOnly": {
@@ -1491,8 +1491,8 @@
       ]
     },
     "latencyMs": {
-      "p50": 63.79207099999621,
-      "p95": 100.92506400000275
+      "p50": 60.885989000002155,
+      "p95": 97.6729109999942
     }
   },
   "caveat": "Cold means first query-embedding pass after document index warm-up; warm repeats the same queries with SIE embedding cache hits. Reranker requests still run on each pass."
