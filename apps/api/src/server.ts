@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import pg from "pg";
 import { canonicalJson, digestJson, parseManifest } from "@immunenet/protocol";
 import { RegistryInputError, registryQueries } from "./registry.ts";
-import { FixSyncError, appendFixEvent, parseFixEvent, readFixFeed } from "./fix-sync.ts";
+import { FixSyncError, appendFixEvent, parseFixEvent, readFixFeed, readTransferReports, recordTransferReport } from "./fix-sync.ts";
 import { parseImmunityPush, pullImmunity, pushImmunity } from "./immunity-sync.ts";
 import { AuthError, handleAuthRoute, revokeSelfToken, whoamiPayload } from "./auth.ts";
 import { listAllCommunityFixes, publishCommunityFix } from "./community.ts";
@@ -323,11 +323,19 @@ const server = createServer(async (request, response) => {
         const actor = await authenticate(request, "fixes:read");
         const authMs = performance.now() - authStartedAt;
         const dbStartedAt = performance.now();
-        const feed = await readFixFeed(pool, actor.orgId, actor.userId, searchParams.get("since"));
+        const feed = await readFixFeed(pool, actor.orgId, actor.userId, searchParams.get("since"), { limit: searchParams.get("limit") });
+        // Clients that opt in receive transfer-rejection aggregates on the final page, with no extra round trip.
+        if (searchParams.get("transfers") === "1" && !feed.hasMore) Object.assign(feed, { transfers: (await readTransferReports(pool, actor.orgId, actor.userId)).items });
         const dbMs = performance.now() - dbStartedAt;
         dbLatency("/api/v1/fixes", dbMs);
         response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, total;dur=${(performance.now() - totalStartedAt).toFixed(1)}`);
         return reply(response, 200, feed);
+      }
+      if (pathname === "/api/v1/fixes/transfers") {
+        if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+        const actor = await authenticate(request, "fixes:read");
+        response.setHeader("cache-control", "no-store");
+        return reply(response, 200, await readTransferReports(pool, actor.orgId, actor.userId));
       }
       const immunityRead = /^\/api\/v1\/immunity\/([^/]+)$/.exec(pathname);
       if (immunityRead?.[1]) {
@@ -382,6 +390,13 @@ const server = createServer(async (request, response) => {
       dbLatency("/api/v1/fixes", dbMs);
       response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, total;dur=${(performance.now() - totalStartedAt).toFixed(1)}`);
       return reply(response, result.duplicate ? 200 : 201, { eventId: event.eventId, sequence: result.sequence, duplicate: result.duplicate });
+    }
+    if (pathname === "/api/v1/fixes/transfers") {
+      if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+      const actor = await authenticate(request, "fixes:write");
+      const recorded = await recordTransferReport(pool, actor.orgId, actor.userId, await jsonBody(request));
+      response.setHeader("cache-control", "no-store");
+      return reply(response, recorded.duplicate ? 200 : 201, recorded);
     }
     const immunityWrite = /^\/api\/v1\/immunity\/([^/]+)$/.exec(pathname);
     if (immunityWrite?.[1]) {

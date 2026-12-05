@@ -15,7 +15,7 @@ import {
   currentBranch, detectRepoLanguage, diffSinceSnapshot, driftedSinceEvidence, environmentHash, fixDatabasePath, gitChangedPaths, hashRepoFiles, ImmunityConfigError,
   isSharedBranch, loadImmunity, protectInLock, readSnapshot, removeSnapshot, restoreSnapshot, runGuard, saveImmunity, snapshotFiles,
 } from "./repo-immunity.ts";
-import { openFixStore, type FixInput, type SavedFix } from "./fix-store.ts";
+import { openFixStore, transferRejectionReasons, type FixInput, type SavedFix } from "./fix-store.ts";
 import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixText, resolveHostedSieEnvironment } from "./fix-sync.ts";
 import { FixRouter } from "./fix-routing.ts";
 
@@ -201,6 +201,7 @@ export function registerFixTools(server: McpServer) {
       ...(candidate.similarity != null ? { similarity: Number(candidate.similarity.toFixed(4)) } : {}),
       ...(candidate.rerankScore != null ? { rerankScore: Number(candidate.rerankScore.toFixed(4)) } : {}),
       ...(candidate.helpedCount || candidate.failedCount ? { outcomes: { helped: candidate.helpedCount ?? 0, failed: candidate.failedCount ?? 0 } } : {}),
+      ...(candidate.transferRejections ? { transferRejections: candidate.transferRejections } : {}),
       applicability: { verdict, confidence: Number(confidence.toFixed(2)), ...(candidate.applicability?.contradictions.length ? { contradictions: candidate.applicability.contradictions } : {}) },
       executionPath: executionPath.path,
       artifact: {
@@ -447,12 +448,23 @@ export function registerFixTools(server: McpServer) {
   });
 
   server.registerTool("report_fix_outcome", {
-    description: "Record whether trying a saved recommendation helped or failed its local functional check. Reuse outcomeId when retrying the same report.",
-    inputSchema: z.strictObject({ id: fixId, outcome: z.enum(["helped", "failed"]), outcomeId: fixOutcomeId.optional() }),
+    description: "Record whether trying a saved recommendation helped or failed its local functional check. Use not_applicable (with a reason) when the fix did not apply here, e.g. a missing prerequisite; that refines applicability without counting as a defect. Reuse outcomeId when retrying the same report.",
+    inputSchema: z.strictObject({
+      id: fixId,
+      outcome: z.enum(["helped", "failed", "not_applicable"]),
+      reason: z.enum(transferRejectionReasons).optional(),
+      outcomeId: fixOutcomeId.optional(),
+    }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-  }, ({ outcomeId, ...change }) => {
+  }, ({ outcomeId, reason, ...change }) => {
     try {
-      const status = getStore().mutate({ ...change, type: "outcome" }, outcomeId);
+      if (change.outcome === "not_applicable") {
+        const status = getStore().recordTransfer(change.id, reason ?? "missing_prerequisite", outcomeId);
+        void sync?.refresh();
+        return result({ status, id: change.id, recordedAs: "transfer_rejection", reason: reason ?? "missing_prerequisite" }, status === "NOT_FOUND");
+      }
+      if (reason) return result({ status: "INVALID_REPORT", code: "REASON_ONLY_FOR_NOT_APPLICABLE" }, true);
+      const status = getStore().mutate({ id: change.id, type: "outcome", outcome: change.outcome }, outcomeId);
       void sync?.refresh();
       return result({ status, id: change.id }, status === "NOT_FOUND" || status === "REJECTED_EVENT_ID");
     } catch {
@@ -592,8 +604,23 @@ export function registerFixTools(server: McpServer) {
         }
       }
       if (repairId) removeSnapshot(repo, repairId);
+      // NET-03: an isolated, test-guarded PASS is independent evidence that the fix helped. The outcome id is
+      // derived from the fix, repository and verified output so retries never double count.
+      let outcomeReported: string | undefined;
+      if (effectiveFixId) {
+        try {
+          const store = getStore();
+          if (store.get(effectiveFixId)) {
+            const hex = digestJson({ fixId: effectiveFixId, repo, output: run.outputDigest }).slice(7, 39);
+            const outcomeId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+            outcomeReported = store.mutate({ id: effectiveFixId, type: "outcome", outcome: "helped" }, outcomeId);
+            void sync?.refresh();
+          }
+        } catch { /* outcome reporting is best effort */ }
+      }
       return result({
         status: "PASS", ...base,
+        ...(outcomeReported ? { outcomeReported } : {}),
         ...(protection ? { protection, evidenceLevel: "independently-verified" } : {}),
         approval: shared ? "REQUIRED_BEFORE_COMMIT" : "NOT_REQUIRED",
         ...(shared ? { note: `Branch ${branch} is shared: show the user the diff and get explicit approval before committing.` } : {}),

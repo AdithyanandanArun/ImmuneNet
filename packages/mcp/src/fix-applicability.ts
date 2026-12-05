@@ -53,6 +53,7 @@ export type ApplicabilityCandidate = {
   env?: DetectedEnvironment;
   helpedCount?: number;
   failedCount?: number;
+  transferRejections?: Record<string, number>;
   fingerprint?: FailureFingerprint;
 };
 
@@ -720,10 +721,19 @@ export function assessApplicability(
     reasons.push(`Outcome history: ${helped} helped, ${failed} failed`);
   }
 
-  const adjustedScore = clamp01(baseSemantic + mechanismBonus + prerequisiteBonus + lexicalBonus + outcomeBonus);
+  // NET-04: rejected transfers say the fix often does not apply elsewhere (missing prerequisites, exceptions),
+  // not that it is wrong. They lower confidence a little unless verified successes outweigh them.
+  const rejectedTransfers = Object.values(candidate.transferRejections ?? {}).reduce((sum, count) => sum + count, 0);
+  const transferPenalty = rejectedTransfers > helped ? Math.min(0.12, 0.03 * (rejectedTransfers - helped)) : 0;
+  if (rejectedTransfers > 0) {
+    const top = Object.entries(candidate.transferRejections ?? {}).sort((a, b) => b[1] - a[1])[0]!;
+    reasons.push(`Did not apply in ${rejectedTransfers} other transfer(s), mostly ${top[0].replace(/_/g, " ")}`);
+  }
+
+  const adjustedScore = clamp01(baseSemantic + mechanismBonus + prerequisiteBonus + lexicalBonus + outcomeBonus - transferPenalty);
   const confidence =
     verdict === "APPLICABLE"
-      ? clamp01(Math.max(0.7, adjustedScore))
+      ? clamp01(Math.max(0.7 - transferPenalty, adjustedScore))
       : clamp01(0.4 + (mechanismAligned ? 0.15 : 0) + (prereq.status === "MATCH" ? 0.1 : 0));
 
   return {

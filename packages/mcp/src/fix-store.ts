@@ -17,8 +17,13 @@ export type SavedFix = FixInput & {
   createdAt: string;
   helpedCount?: number;
   failedCount?: number;
+  /** NET-04: transfers where the fix did not apply (not defects), by reason. */
+  transferRejections?: Record<string, number>;
   retiredReason?: string;
 };
+
+export const transferRejectionReasons = ["missing_prerequisite", "architectural_exception", "adapter_weakness", "environment_mismatch"] as const;
+export type TransferRejectionReason = typeof transferRejectionReasons[number];
 
 type FixChange =
   | { type: "save"; id: string; createdAt: string; fix: FixInput }
@@ -76,6 +81,19 @@ export function openFixStore(path: string, sync = false) {
         status INTEGER NOT NULL,
         code TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS fix_transfers (
+        fix_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        remote INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (fix_id, reason)
+      );
+      CREATE TABLE IF NOT EXISTS fix_transfer_outbox (
+        event_id TEXT PRIMARY KEY,
+        fix_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        environment TEXT,
+        sent INTEGER NOT NULL DEFAULT 0
+      );
       CREATE TABLE IF NOT EXISTS fix_sync_cursor (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         cursor TEXT NOT NULL
@@ -105,13 +123,30 @@ export function openFixStore(path: string, sync = false) {
   const rejectedEvent = db.prepare("SELECT status, code FROM fix_sync_rejections WHERE event_id = ?");
   const clearOutbox = db.prepare("UPDATE fix_events SET outbox = NULL WHERE event_id = ?");
 
-  function savedFix(row: NonNullable<ReturnType<typeof selectOne.get>>): SavedFix {
+  const transferCounts = () => {
+    const counts = new Map<string, Record<string, number>>();
+    const add = (id: string, reason: string, count: number) => {
+      if (!count) return;
+      const entry = counts.get(id) ?? {};
+      entry[reason] = (entry[reason] ?? 0) + count;
+      counts.set(id, entry);
+    };
+    for (const row of db.prepare("SELECT fix_id, reason, remote FROM fix_transfers").all()) add(row.fix_id as string, row.reason as string, Number(row.remote));
+    // Reports not yet reflected in the shared aggregate (unsent, or local-only stores) count locally.
+    for (const row of db.prepare(`SELECT fix_id, reason, count(*) AS count FROM fix_transfer_outbox
+      WHERE sent = 0 OR ? = 0 GROUP BY fix_id, reason`).all(Number(sync))) add(row.fix_id as string, row.reason as string, Number(row.count));
+    return counts;
+  };
+
+  function savedFix(row: NonNullable<ReturnType<typeof selectOne.get>>, transfers?: Map<string, Record<string, number>>): SavedFix {
+    const rejections = transfers?.get(row.id as string);
     return {
       ...(JSON.parse(row.content as string) as FixInput),
       id: row.id as string,
       createdAt: row.created_at as string,
       ...(row.helped ? { helpedCount: Number(row.helped) } : {}),
       ...(row.failed ? { failedCount: Number(row.failed) } : {}),
+      ...(rejections ? { transferRejections: rejections } : {}),
       ...(row.retired_reason ? { retiredReason: row.retired_reason as string } : {}),
     };
   }
@@ -186,10 +221,33 @@ export function openFixStore(path: string, sync = false) {
     save,
     get(id: string) {
       const row = selectOne.get(id);
-      return row && savedFix(row);
+      return row && savedFix(row, transferCounts());
     },
     list(includeRetired = false) {
-      return selectAll.all(Number(includeRetired)).map(savedFix);
+      const transfers = transferCounts();
+      return selectAll.all(Number(includeRetired)).map(row => savedFix(row, transfers));
+    },
+    recordTransfer(id: string, reason: TransferRejectionReason, eventId: string = randomUUID(), environment?: string) {
+      return transaction(() => {
+        if (!selectOne.get(id)) return "NOT_FOUND";
+        const inserted = db.prepare(`INSERT INTO fix_transfer_outbox(event_id, fix_id, reason, environment) VALUES (?, ?, ?, ?)
+          ON CONFLICT(event_id) DO NOTHING`).run(eventId, id, reason, environment ?? null);
+        return inserted.changes ? "RECORDED" : "ALREADY_RECORDED";
+      });
+    },
+    pendingTransfers() {
+      return db.prepare("SELECT event_id, fix_id, reason, environment FROM fix_transfer_outbox WHERE sent = 0 ORDER BY rowid LIMIT 100").all()
+        .map(row => ({ eventId: row.event_id as string, id: row.fix_id as string, reason: row.reason as TransferRejectionReason, ...(row.environment ? { environment: row.environment as string } : {}) }));
+    },
+    acknowledgeTransfer(eventId: string) {
+      db.prepare("UPDATE fix_transfer_outbox SET sent = 1 WHERE event_id = ?").run(eventId);
+    },
+    applyTransferAggregates(items: ReadonlyArray<{ id: string; reasons: Record<string, number> }>) {
+      transaction(() => {
+        db.prepare("DELETE FROM fix_transfers").run();
+        const insert = db.prepare("INSERT INTO fix_transfers(fix_id, reason, remote) VALUES (?, ?, ?)");
+        for (const item of items) for (const [reason, count] of Object.entries(item.reasons)) insert.run(item.id, reason, count);
+      });
     },
     lexical(query: string) {
       const tokens = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])];

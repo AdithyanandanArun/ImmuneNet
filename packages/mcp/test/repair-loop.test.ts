@@ -85,6 +85,7 @@ test("prepare → verify → protect → guard → rollback loop over MCP stdio"
     assert.equal(passing.approval, "NOT_REQUIRED");
     assert.equal(passing.protection, fixId);
     assert.deepEqual(passing.changedFiles, ["src/cache.mjs"]);
+    assert.equal(passing.outcomeReported, "RECORDED", "isolated PASS is reported as independent evidence (NET-03)");
 
     const lock = JSON.parse(readFileSync(join(repo, ".immunenet/immunity.lock.json"), "utf8"));
     assert.equal(lock.vaccines[0].state, "protected");
@@ -96,6 +97,17 @@ test("prepare → verify → protect → guard → rollback loop over MCP stdio"
     assert.equal(again.candidates[0].artifact.evidenceLevel, "independently-verified");
     assert.ok(again.candidates[0].cachedAdapter);
     assert.equal(again.candidates[0].rrfScore, undefined, "internal ranking fields stay server-side");
+
+    assert.deepEqual(again.candidates[0].outcomes, { helped: 1, failed: 0 });
+
+    // NET-04: a rejected transfer is recorded with its reason and never counted as a failure.
+    const rejected = await call("report_fix_outcome", { id: fixId, outcome: "not_applicable", reason: "missing_prerequisite" });
+    assert.equal(rejected.recordedAs, "transfer_rejection");
+    const withRejection = await call("search_fixes", { symptom: "Concurrent cache loads for the same key run the fetcher twice instead of sharing one in-flight request.", repoPath: repo });
+    assert.deepEqual(withRejection.candidates[0].transferRejections, { missing_prerequisite: 1 });
+    assert.deepEqual(withRejection.candidates[0].outcomes, { helped: 1, failed: 0 });
+    const invalidReason = await client.callTool({ name: "report_fix_outcome", arguments: { id: fixId, outcome: "failed", reason: "missing_prerequisite" } });
+    assert.equal(invalidReason.isError, true);
 
     const cached = await runGuard({ repo });
     assert.equal(cached.exitCode, 0);

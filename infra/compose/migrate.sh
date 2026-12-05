@@ -73,6 +73,7 @@ GRANT UPDATE (revoked_at, last_used_at) ON immunenet.api_tokens TO immunenet_api
 GRANT UPDATE (login, email) ON immunenet.user_identities TO immunenet_api_writer;
 GRANT UPDATE (active_org_id), DELETE ON immunenet.user_sessions TO immunenet_api_writer;
 GRANT SELECT, INSERT, UPDATE (entry, verified_at, updated_by, updated_at) ON immunenet.repo_immunity_entries TO immunenet_api_writer;
+GRANT SELECT, INSERT ON immunenet.fix_transfer_reports TO immunenet_api_writer;
 GRANT SELECT ON
   immunenet.registry_public_versions,
   immunenet.registry_public_evidence,

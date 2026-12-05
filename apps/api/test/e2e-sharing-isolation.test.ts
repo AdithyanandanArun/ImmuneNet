@@ -130,6 +130,20 @@ test("real API enforces sharing safety, org isolation, auth scopes, device codes
     assert.equal((await call("/api/v1/tokens/" + lowScope.body.item.id + "/revoke", { body: {}, session: personal.session })).status, 200);
     assert.equal((await call("/api/v1/auth/whoami", { token: lowScope.body.token })).status, 401);
 
+    // NET-03/04 + cold-start: rejected transfers are recorded apart from the feed, aggregated per fix, and
+    // a larger page limit returns the library in one response.
+    const transfer = { eventId: randomUUID(), id: clean.id, reason: "missing_prerequisite", environment: "python" };
+    assert.equal((await call("/api/v1/fixes/transfers", { body: transfer, token: personalToken.token })).status, 201);
+    assert.equal((await call("/api/v1/fixes/transfers", { body: transfer, token: personalToken.token })).status, 200, "transfer reports are idempotent");
+    assert.equal((await call("/api/v1/fixes/transfers", { body: { ...transfer, eventId: randomUUID(), reason: "bogus" }, token: personalToken.token })).status, 422);
+    assert.equal((await call("/api/v1/fixes/transfers", { body: { ...transfer, eventId: randomUUID() }, token: teamToken.token })).status, 404, "transfer reports are org-scoped");
+    const aggregate = await call("/api/v1/fixes?limit=500&transfers=1", { token: personalToken.token });
+    assert.equal(aggregate.status, 200, aggregate.text);
+    assert.deepEqual(aggregate.body.transfers, [{ id: clean.id, reasons: { missing_prerequisite: 1 } }]);
+    assert.ok(aggregate.body.items.length >= 1);
+    assert.equal((await call("/api/v1/fixes", { token: personalToken.token })).body.transfers, undefined, "legacy clients see the unchanged feed shape");
+    assert.equal((await call("/api/v1/fixes?limit=501", { token: personalToken.token })).status, 422);
+
     // MEM-06: repository immunity state syncs within an organization, keeps the newest evidence, and stays isolated.
     const repoKey = randomBytes(16).toString("hex");
     const immunityEntry = (verifiedAt: string, command = ["npm", "test"]) => ({

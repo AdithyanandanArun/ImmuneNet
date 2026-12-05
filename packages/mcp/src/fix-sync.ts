@@ -35,10 +35,12 @@ const eventSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...eventBase, type: z.literal("outcome"), outcome: z.enum(["helped", "failed"]) }),
   z.strictObject({ ...eventBase, type: z.literal("retire"), reason: fixText(500) }),
 ]);
+const transferAggregateSchema = z.array(z.object({ id: fixId, reasons: z.record(z.string().max(40), z.number().int().min(0).max(1_000_000)) })).max(5000);
 const cursorSchema = z.string().regex(/^(0|[1-9][0-9]{0,18})$/).pipe(z.string().refine(cursor => BigInt(cursor) <= maxFixSequence));
 const ackSchema = z.strictObject({ eventId: wireEventId, sequence: cursorSchema, duplicate: z.boolean() });
 const pageSchema = z.strictObject({
-  items: z.array(eventSchema).max(100),
+  items: z.array(eventSchema).max(500),
+  transfers: transferAggregateSchema.optional(),
   nextCursor: cursorSchema,
   hasMore: z.boolean(),
 });
@@ -166,8 +168,24 @@ export function connectFixSync(
       store.acknowledge(event.eventId);
     }
 
+    // NET-03/04: deliver transfer reports (best effort; they never block the fix feed).
+    const transfersUrl = new URL(`${config.endpoint.pathname.replace(/\/$/, "")}/transfers`, config.endpoint);
+    for (const report of store.pendingTransfers()) {
+      try {
+        const response = await fetch(transfersUrl, {
+          method: "POST", signal: requestSignal(), redirect: "error",
+          headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(report),
+        });
+        await response.body?.cancel();
+        if (response.ok || response.status === 404 || response.status === 422) store.acknowledgeTransfer(report.eventId);
+      } catch { break; }
+    }
+
     let cursor = store.cursor();
     const url = new URL(config.endpoint);
+    // One request can carry the whole seeded library on a cold start; older servers ignore the limit.
+    url.searchParams.set("limit", "500");
+    url.searchParams.set("transfers", "1");
     for (let i = 0; i < 10; i++) {
       url.searchParams.set("since", cursor);
       const response = await fetch(url, { headers, signal: requestSignal(), redirect: "error" });
@@ -182,7 +200,10 @@ export function connectFixSync(
       // Another MCP process may already have applied a later page to this database.
       store.applyPage(page.items, page.nextCursor);
       cursor = store.cursor();
-      if (!page.hasMore) return pushedAll && store.pending().length === 0;
+      if (!page.hasMore) {
+        if (page.transfers) store.applyTransferAggregates(page.transfers);
+        return pushedAll && store.pending().length === 0;
+      }
     }
     return false;
   }

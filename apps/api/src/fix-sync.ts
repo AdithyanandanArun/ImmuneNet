@@ -28,6 +28,11 @@ export type FixContent = {
   verification: { check: string; outcome: "passed" };
 };
 
+// NET-04: a rejected transfer is not a defect in the fix; it records why it did not apply here.
+export const transferRejections = ["missing_prerequisite", "architectural_exception", "adapter_weakness", "environment_mismatch"] as const;
+export type TransferRejection = typeof transferRejections[number];
+export const maxFixFeedPageSize = 500;
+
 export type FixEvent =
   | { eventId: string; type: "save"; fix: FixContent; id: string; createdAt: string }
   | { eventId: string; type: "outcome"; id: string; outcome: "helped" | "failed" }
@@ -174,18 +179,58 @@ export async function appendFixEvent(db: Pool, orgId: string, userId: string, ev
 }
 
 // Returns committed events after `since` in sequence order. nextCursor echoes `since` when the page is empty.
-export async function readFixFeed(db: Pool, orgId: string, userId: string, since: string | null) {
+// `limit` (up to 500) lets a cold client download the seeded library in one round trip.
+export async function readFixFeed(db: Pool, orgId: string, userId: string, since: string | null, options: { limit?: string | null } = {}) {
   const cursor = parseFixCursor(since);
+  const requested = options.limit == null ? fixFeedPageSize : Number(options.limit);
+  if (!Number.isInteger(requested) || requested < 1 || requested > maxFixFeedPageSize) {
+    throw new FixSyncError(422, "INVALID_LIMIT", `limit must be an integer from 1 to ${maxFixFeedPageSize}`);
+  }
+  const pageSize = requested;
   const member = await db.query("SELECT 1 FROM immunenet.memberships WHERE org_id=$1 AND user_id=$2", [orgId, userId]);
   if (!member.rowCount) throw new FixSyncError(403, "NOT_A_MEMBER", "The token user is not a current member of this organization");
   const { rows } = await db.query<{ sequence: string; payload: FixEvent }>(
     `SELECT sequence, payload FROM immunenet.fix_events
      WHERE org_id=$1 AND sequence > $2::bigint ORDER BY sequence LIMIT $3`,
-    [orgId, cursor, fixFeedPageSize + 1]);
-  const page = rows.slice(0, fixFeedPageSize);
+    [orgId, cursor, pageSize + 1]);
+  const page = rows.slice(0, pageSize);
   return {
     items: page.map((row) => row.payload),
     nextCursor: page.at(-1)?.sequence ?? cursor,
     hasMore: rows.length > page.length,
   };
+}
+
+// NET-03/04: transfer reports. A rejected transfer (the fix did not apply here) is recorded apart from the
+// append-only feed, so it never counts as a defect and older clients' cursor continuity is unaffected.
+export async function recordTransferReport(db: Pool, orgId: string, userId: string, body: Record<string, unknown>) {
+  exactFields(body, "Transfer report", ["eventId", "id", "reason"], ["environment"]);
+  if (typeof body.eventId !== "string" || !fixEventIdPattern.test(body.eventId)) invalid("eventId must be a UUID");
+  const id = fixId(body.id);
+  if (!transferRejections.includes(body.reason as TransferRejection)) invalid(`reason must be one of ${transferRejections.join(", ")}`);
+  const environment = body.environment === undefined ? null : text(body.environment, "environment", 200);
+  const member = await db.query("SELECT 1 FROM immunenet.memberships WHERE org_id=$1 AND user_id=$2", [orgId, userId]);
+  if (!member.rowCount) throw new FixSyncError(403, "NOT_A_MEMBER", "The token user is not a current member of this organization");
+  const target = await db.query("SELECT 1 FROM immunenet.fix_events WHERE org_id=$1 AND fix_id=$2 AND event_type='save' LIMIT 1", [orgId, id]);
+  if (!target.rowCount) throw new FixSyncError(404, "FIX_NOT_FOUND", "The fix was not found in this organization");
+  const { rowCount } = await db.query(
+    `INSERT INTO immunenet.fix_transfer_reports(org_id, event_id, fix_id, actor_id, reason, environment)
+     VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (org_id, event_id) DO NOTHING`,
+    [orgId, body.eventId, id, userId, body.reason, environment]);
+  return { eventId: body.eventId, duplicate: !rowCount };
+}
+
+export async function readTransferReports(db: Pool, orgId: string, userId: string) {
+  const member = await db.query("SELECT 1 FROM immunenet.memberships WHERE org_id=$1 AND user_id=$2", [orgId, userId]);
+  if (!member.rowCount) throw new FixSyncError(403, "NOT_A_MEMBER", "The token user is not a current member of this organization");
+  const { rows } = await db.query<{ fix_id: string; reason: string; count: string }>(
+    `SELECT fix_id, reason, count(*)::text AS count FROM immunenet.fix_transfer_reports
+     WHERE org_id=$1 GROUP BY fix_id, reason ORDER BY fix_id, reason LIMIT 5000`, [orgId]);
+  const byFix = new Map<string, Record<string, number>>();
+  for (const row of rows) {
+    const reasons = byFix.get(row.fix_id) ?? {};
+    reasons[row.reason] = Number(row.count);
+    byFix.set(row.fix_id, reasons);
+  }
+  return { items: [...byFix].map(([id, reasons]) => ({ id, reasons })) };
 }
