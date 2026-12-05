@@ -133,3 +133,52 @@ test("local exact hit returns without waiting for background team sync", async (
     });
   } finally { api.closeAllConnections(); await new Promise<void>(resolve => api.close(() => resolve())); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("maxSyncEmbed bounds cold-store embedding and prioritizes lexical shortlist candidates", async () => {
+  const target: SavedFix = {
+    id: "fix-target",
+    createdAt: "2026-01-01T00:00:00Z",
+    title: "Reject negative axios timeout",
+    symptom: "Axios request with negative timeout crashes Node with RangeError",
+    context: "Node.js axios HTTP client",
+    resolution: "Validate timeout >= 0 before creating the timer.",
+    verification: { check: "unit test", outcome: "passed" },
+  };
+  const corpus: SavedFix[] = [
+    target,
+    ...Array.from({ length: 60 }, (_, i) => ({
+      ...fix,
+      id: `fix-filler-${i}`,
+      title: `Filler issue ${i}`,
+      symptom: `Unrelated background worker failure ${i}`,
+    })),
+  ];
+  let embeddedDocCount = 0;
+  const mock: FixSearchInference = {
+    async embed(texts, _mode, opts) {
+      if (!opts?.isQuery) embeddedDocCount += texts.length;
+      return {
+        mode: "dense",
+        vectors: texts.map(t => /axios/i.test(t) ? Float32Array.of(1, 0) : Float32Array.of(0, 1)),
+        items: [],
+      };
+    },
+  };
+  const stored = new Map<string, Float32Array>();
+  const res = await searchSavedFixes(
+    { symptom: "Passing timeout -1 to axios throws RangeError" },
+    corpus,
+    mock,
+    {
+      lexicalIds: ["fix-target"],
+      maxSyncEmbed: 10,
+      getVector: id => stored.get(id),
+      putVector: (id, vec) => { stored.set(id, vec); },
+    },
+  );
+  assert.equal(embeddedDocCount, 10);
+  assert.equal(stored.size, 10);
+  assert.equal(res.status, "CANDIDATES");
+  assert.equal(res.candidates[0]?.id, "fix-target");
+});
+

@@ -18,6 +18,7 @@ type SearchOptions = {
   adaptive?: boolean;
   rerankMode?: "adaptive" | "always" | "off";
   lexicalIds?: readonly string[];
+  maxSyncEmbed?: number;
   getVector?: (id: string) => Float32Array | undefined;
   putVector?: (id: string, vector: Float32Array) => void;
 };
@@ -103,19 +104,46 @@ export async function searchSavedFixes(
   });
 
   if (missing.length) {
-    const missingStart = performance.now();
-    const batch = await inference.embed(missing.map(fixDocument), "dense", { isQuery: false });
-    embedMs += performance.now() - missingStart;
-    if (batch.vectors.length !== missing.length) throw new Error("SIE returned incomplete embeddings");
-    for (const [i, { id }] of missing.entries()) {
-      const vector = normalized(batch.vectors[i]!);
-      if (vector.length !== queryVector.length) throw new Error("SIE returned inconsistent embedding dimensions");
-      vectors.set(id, vector);
-      options.putVector?.(id, vector);
+    let toEmbed = missing;
+    if (options.maxSyncEmbed !== undefined && missing.length > options.maxSyncEmbed) {
+      const missingById = new Map(missing.map(fix => [fix.id, fix]));
+      const prioritized: SavedFix[] = [];
+      const seen = new Set<string>();
+      for (const id of options.lexicalIds ?? []) {
+        const hit = missingById.get(id);
+        if (hit && !seen.has(id)) {
+          prioritized.push(hit);
+          seen.add(id);
+          if (prioritized.length >= options.maxSyncEmbed) break;
+        }
+      }
+      if (vectors.size + prioritized.length < options.maxSyncEmbed) {
+        const budget = options.maxSyncEmbed - vectors.size;
+        for (let i = missing.length - 1; i >= 0 && prioritized.length < budget; i--) {
+          const fix = missing[i]!;
+          if (!seen.has(fix.id)) {
+            prioritized.push(fix);
+            seen.add(fix.id);
+          }
+        }
+      }
+      toEmbed = prioritized;
+    }
+    if (toEmbed.length) {
+      const missingStart = performance.now();
+      const batch = await inference.embed(toEmbed.map(fixDocument), "dense", { isQuery: false });
+      embedMs += performance.now() - missingStart;
+      if (batch.vectors.length !== toEmbed.length) throw new Error("SIE returned incomplete embeddings");
+      for (const [i, { id }] of toEmbed.entries()) {
+        const vector = normalized(batch.vectors[i]!);
+        if (vector.length !== queryVector.length) throw new Error("SIE returned inconsistent embedding dimensions");
+        vectors.set(id, vector);
+        options.putVector?.(id, vector);
+      }
     }
   }
 
-  const candidatesById = new Map(fixes.map(fix => {
+  const candidatesById = new Map(fixes.filter(fix => vectors.has(fix.id)).map(fix => {
     const helped = fix.helpedCount ?? 0;
     const failed = fix.failedCount ?? 0;
     return [fix.id, {

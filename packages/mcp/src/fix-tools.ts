@@ -36,6 +36,16 @@ function threshold(name: string, fallback: number, min: number, max: number) {
   return value;
 }
 
+function isLoopbackUrl(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const { hostname } = new URL(raw);
+    return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
 export function registerFixTools(server: McpServer) {
   const syncConfig = configureFixSync();
   const localPath = resolve(process.env.IMMUNENET_FIX_DB?.trim() || join(homedir(), ".immunenet", "fixes.sqlite3"));
@@ -48,9 +58,10 @@ export function registerFixTools(server: McpServer) {
   const router = new FixRouter();
   let lastRefreshAt = 0;
   let preEmbedding = false;
+  let activeSearches = 0;
   let closed = false;
   function backgroundPreEmbed(active: ReturnType<typeof openFixStore>) {
-    if (preEmbedding) return;
+    if (preEmbedding || closed || activeSearches > 0) return;
     preEmbedding = true;
     void (async () => {
       try {
@@ -60,6 +71,7 @@ export function registerFixTools(server: McpServer) {
         vectorsByModel.set(model, vectors);
         const missing = active.list().filter(row => !vectors.has(row.id));
         for (let offset = 0; offset < missing.length; offset += client.config.maxBatchSize) {
+          if (closed || activeSearches > 0) break;
           const batch = missing.slice(offset, offset + client.config.maxBatchSize);
           const embedded = await client.embed(batch.map(fixDocument), "dense", { isQuery: false });
           for (const [i, row] of batch.entries()) {
@@ -127,7 +139,9 @@ export function registerFixTools(server: McpServer) {
     try {
       const client = getInference();
       const model = cacheKey(client);
-      const missing = active.list().filter(row => !active.getVector(row.id, model));
+      const maxBackfill = threshold("IMMUNENET_MAX_SYNC_EMBED", 32, 1, 1000);
+      const allMissing = active.list().filter(row => !active.getVector(row.id, model));
+      const missing = allMissing.length > maxBackfill ? allMissing.slice(-maxBackfill) : allMissing;
       for (let offset = 0; offset < missing.length; offset += client.config.maxBatchSize) {
         const batch = missing.slice(offset, offset + client.config.maxBatchSize);
         const { vectors } = await client.embed(batch.map(fixDocument), "dense", { isQuery: false });
@@ -197,116 +211,131 @@ export function registerFixTools(server: McpServer) {
       ...(extracted?.env ? { env: extracted.env } : {}),
     };
 
-    let active, fixes;
+    let active: ReturnType<typeof openFixStore> | undefined;
+    let fixes: SavedFix[];
     let syncMs = 0;
     let storeMs = 0;
     const started = performance.now();
+    activeSearches += 1;
+    let shouldWarmVectors = false;
     try {
-      active = getStore();
-      const storeStart = performance.now();
-      fixes = active.list();
-      storeMs += performance.now() - storeStart;
-    } catch {
-      return result({ status: "SEARCH_UNAVAILABLE", code: "FIX_STORE_UNAVAILABLE" }, true);
-    }
-    let beforeCursor = active.cursor();
-    if (!fixes.length && router.shouldSearchRemote(query.symptom) && sync && Date.now() - lastRefreshAt >= threshold("IMMUNENET_SYNC_TTL_MS", 15_000, 0, 600_000)) {
-      const beforeCount = fixes.length;
-      const syncStart = performance.now();
-      await Promise.race([sync.refresh().then(() => { lastRefreshAt = Date.now(); }), new Promise(resolve => setTimeout(resolve, threshold("IMMUNENET_SYNC_WAIT_MS", 2_500, 0, 30_000)))]);
-      syncMs = performance.now() - syncStart;
-      fixes = active.list();
-      const cursor = active.cursor();
-      if (fixes.length !== beforeCount || cursor !== beforeCursor) { beforeCursor = cursor; backgroundPreEmbed(active); }
-    }
-    if (!fixes.length) return result({ status: "NO_MATCH", candidates: [], action: "CONTINUE_WITHOUT_IMMUNENET", search: { tier: router.shouldSearchRemote(query.symptom) ? "L1" : "ROUTED_SKIP", timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
-    const fingerprint = normalizedFingerprint(query.symptom);
-    const exact = fingerprint.length >= 20 && fixes.find(fix =>
-      normalizedFingerprint(fix.symptom) === fingerprint &&
-      compatibleFixMechanism(query)(fix) &&
-      assessApplicability(query, fix, { similarity: 1 }).verdict !== "NOT_APPLICABLE",
-    );
-    if (exact) {
-      const applicability = assessApplicability(query, exact, { similarity: 1, lexicalRank: 1 });
-      router.recordLookup(performance.now() - started, true);
-      backgroundRefresh(active);
-      return result({
-        status: "CANDIDATES",
-        action: "APPLY_AND_VERIFY",
-        candidates: [enrichCandidate({ ...exact, similarity: 1, rrfScore: 1, denseRank: 1, lexicalRank: 1, rerankScore: null, rerankRank: null, score: 1, verificationSource: "agent-reported", applicability })],
-        search: { provider: "sie", tier: "L0", model: null, reranked: false, timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } },
-      });
-    }
-    if (!router.shouldSearchRemote(query.symptom)) {
-      router.recordLookup(performance.now() - started, false);
-      return result({ status: "NO_MATCH", candidates: [], action: "CONTINUE_WITHOUT_IMMUNENET", search: { tier: "ROUTED_SKIP", timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
-    }
-    try {
-      const client = getInference();
-      const model = cacheKey(client);
-      const vectorStoreStart = performance.now();
-      const vectors = vectorsByModel.get(model) ?? active.getAllVectors(model);
-      storeMs += performance.now() - vectorStoreStart;
-      vectorsByModel.set(model, vectors);
-      const lexicalStart = performance.now();
-      const lexicalIds = active.lexical([query.symptom, query.context, query.rootCause].filter(Boolean).join(" "));
-      storeMs += performance.now() - lexicalStart;
-      const timeoutMs = threshold("IMMUNENET_SEARCH_TIMEOUT_MS", 4_000, 1, 60_000);
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const matchesOrTimeout = await Promise.race([
-        searchSavedFixes(query, fixes, client, {
-        model: client.config.models.embed,
-        minSimilarity: threshold("IMMUNENET_MIN_SIMILARITY", DEFAULT_MIN_SIMILARITY, 0, 1),
-        minRerankScore: threshold("IMMUNENET_MIN_RERANK_SCORE", DEFAULT_MIN_RERANK_SCORE, -Infinity, Infinity),
-        rerank: Boolean(activeRerankModel),
-        lexicalIds,
-        rerankMode: process.env.IMMUNENET_RERANK_MODE === "always" || process.env.IMMUNENET_RERANK_MODE === "off" ? process.env.IMMUNENET_RERANK_MODE : "adaptive",
-        getVector: id => vectors.get(id),
-        putVector: (id, vector) => { active.putVector(id, model, vector); vectors.set(id, vector); },
-        }).then(value => ({ value })),
-        new Promise<{ timeout: true }>(resolve => { timer = setTimeout(() => resolve({ timeout: true }), timeoutMs); }),
-      ]);
-      if (timer) clearTimeout(timer);
-      const elapsed = performance.now() - started;
-      if ("timeout" in matchesOrTimeout) {
-        router.recordLookup(elapsed, false);
-        return result({ status: "NO_MATCH", fallback: "TIMEOUT", action: "CONTINUE_WITHOUT_IMMUNENET", candidates: [], search: { tier: "L2", timing: { totalMs: elapsed, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
+      let storeHandle: ReturnType<typeof openFixStore>;
+      try {
+        storeHandle = getStore();
+        active = storeHandle;
+        const storeStart = performance.now();
+        fixes = storeHandle.list();
+        storeMs += performance.now() - storeStart;
+      } catch {
+        return result({ status: "SEARCH_UNAVAILABLE", code: "FIX_STORE_UNAVAILABLE" }, true);
       }
-      let matches = matchesOrTimeout.value;
-      router.recordLookup(elapsed, matches.status === "CANDIDATES");
-      if (matches.status === "NO_MATCH" && sync && Date.now() - lastRefreshAt >= threshold("IMMUNENET_SYNC_TTL_MS", 15_000, 0, 600_000)) {
-        const countBefore = fixes.length;
-        const cursorBefore = active.cursor();
-        const refreshStart = performance.now();
-        await Promise.race([sync.refresh().then(() => { lastRefreshAt = Date.now(); }), new Promise(resolve => setTimeout(resolve, threshold("IMMUNENET_SYNC_WAIT_MS", 2_500, 0, 30_000)))]);
-        syncMs += performance.now() - refreshStart;
+      let beforeCursor = active.cursor();
+      if (!fixes.length && router.shouldSearchRemote(query.symptom) && sync && Date.now() - lastRefreshAt >= threshold("IMMUNENET_SYNC_TTL_MS", 15_000, 0, 600_000)) {
+        const beforeCount = fixes.length;
+        const syncStart = performance.now();
+        await Promise.race([sync.refresh().then(() => { lastRefreshAt = Date.now(); }), new Promise(resolve => setTimeout(resolve, threshold("IMMUNENET_SYNC_WAIT_MS", 5_000, 0, 30_000)))]);
+        syncMs = performance.now() - syncStart;
         fixes = active.list();
-        if (fixes.length !== countBefore || active.cursor() !== cursorBefore) {
-          backgroundPreEmbed(active);
-          matches = await searchSavedFixes(query, fixes, client, {
+        const cursor = active.cursor();
+        if (fixes.length !== beforeCount || cursor !== beforeCursor) { beforeCursor = cursor; shouldWarmVectors = true; }
+      }
+      if (!fixes.length) return result({ status: "NO_MATCH", candidates: [], action: "CONTINUE_WITHOUT_IMMUNENET", search: { tier: router.shouldSearchRemote(query.symptom) ? "L1" : "ROUTED_SKIP", timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
+      const fingerprint = normalizedFingerprint(query.symptom);
+      const exact = fingerprint.length >= 20 && fixes.find(fix =>
+        normalizedFingerprint(fix.symptom) === fingerprint &&
+        compatibleFixMechanism(query)(fix) &&
+        assessApplicability(query, fix, { similarity: 1 }).verdict !== "NOT_APPLICABLE",
+      );
+      if (exact) {
+        const applicability = assessApplicability(query, exact, { similarity: 1, lexicalRank: 1 });
+        router.recordLookup(performance.now() - started, true);
+        backgroundRefresh(active);
+        return result({
+          status: "CANDIDATES",
+          action: "APPLY_AND_VERIFY",
+          candidates: [enrichCandidate({ ...exact, similarity: 1, rrfScore: 1, denseRank: 1, lexicalRank: 1, rerankScore: null, rerankRank: null, score: 1, verificationSource: "agent-reported", applicability })],
+          search: { provider: "sie", tier: "L0", model: null, reranked: false, timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } },
+        });
+      }
+      if (!router.shouldSearchRemote(query.symptom)) {
+        router.recordLookup(performance.now() - started, false);
+        return result({ status: "NO_MATCH", candidates: [], action: "CONTINUE_WITHOUT_IMMUNENET", search: { tier: "ROUTED_SKIP", timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
+      }
+      try {
+        const client = getInference();
+        const model = cacheKey(client);
+        const vectorStoreStart = performance.now();
+        const vectors = vectorsByModel.get(model) ?? active.getAllVectors(model);
+        storeMs += performance.now() - vectorStoreStart;
+        vectorsByModel.set(model, vectors);
+        const lexicalStart = performance.now();
+        const lexicalIds = active.lexical([query.symptom, query.context, query.rootCause].filter(Boolean).join(" "));
+        storeMs += performance.now() - lexicalStart;
+        const maxSyncEmbed = threshold("IMMUNENET_MAX_SYNC_EMBED", 32, 1, 1000);
+        const defaultTimeoutMs = isLoopbackUrl(client.config.baseUrl) ? 4_000 : 10_000;
+        const timeoutMs = threshold("IMMUNENET_SEARCH_TIMEOUT_MS", defaultTimeoutMs, 1, 60_000);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const matchesOrTimeout = await Promise.race([
+          searchSavedFixes(query, fixes, client, {
             model: client.config.models.embed,
             minSimilarity: threshold("IMMUNENET_MIN_SIMILARITY", DEFAULT_MIN_SIMILARITY, 0, 1),
             minRerankScore: threshold("IMMUNENET_MIN_RERANK_SCORE", DEFAULT_MIN_RERANK_SCORE, -Infinity, Infinity),
             rerank: Boolean(activeRerankModel),
+            lexicalIds,
+            maxSyncEmbed,
             rerankMode: process.env.IMMUNENET_RERANK_MODE === "always" || process.env.IMMUNENET_RERANK_MODE === "off" ? process.env.IMMUNENET_RERANK_MODE : "adaptive",
-            lexicalIds: active.lexical([query.symptom, query.context, query.rootCause].filter(Boolean).join(" ")),
             getVector: id => vectors.get(id),
-            putVector: (id, vector) => { active.putVector(id, model, vector); vectors.set(id, vector); },
-          });
+            putVector: (id, vector) => { storeHandle.putVector(id, model, vector); vectors.set(id, vector); },
+          }).then(value => ({ value })),
+          new Promise<{ timeout: true }>(resolve => { timer = setTimeout(() => resolve({ timeout: true }), timeoutMs); }),
+        ]);
+        if (timer) clearTimeout(timer);
+        if (vectors.size < fixes.length) shouldWarmVectors = true;
+        const elapsed = performance.now() - started;
+        if ("timeout" in matchesOrTimeout) {
+          router.recordLookup(elapsed, false);
+          return result({ status: "NO_MATCH", fallback: "TIMEOUT", action: "CONTINUE_WITHOUT_IMMUNENET", candidates: [], search: { tier: "L2", timing: { totalMs: elapsed, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
         }
+        let matches = matchesOrTimeout.value;
+        router.recordLookup(elapsed, matches.status === "CANDIDATES");
+        if (matches.status === "NO_MATCH" && sync && Date.now() - lastRefreshAt >= threshold("IMMUNENET_SYNC_TTL_MS", 15_000, 0, 600_000)) {
+          const countBefore = fixes.length;
+          const cursorBefore = storeHandle.cursor();
+          const refreshStart = performance.now();
+          await Promise.race([sync.refresh().then(() => { lastRefreshAt = Date.now(); }), new Promise(resolve => setTimeout(resolve, threshold("IMMUNENET_SYNC_WAIT_MS", 2_500, 0, 30_000)))]);
+          syncMs += performance.now() - refreshStart;
+          fixes = storeHandle.list();
+          if (fixes.length !== countBefore || storeHandle.cursor() !== cursorBefore) {
+            shouldWarmVectors = true;
+            matches = await searchSavedFixes(query, fixes, client, {
+              model: client.config.models.embed,
+              minSimilarity: threshold("IMMUNENET_MIN_SIMILARITY", DEFAULT_MIN_SIMILARITY, 0, 1),
+              minRerankScore: threshold("IMMUNENET_MIN_RERANK_SCORE", DEFAULT_MIN_RERANK_SCORE, -Infinity, Infinity),
+              rerank: Boolean(activeRerankModel),
+              rerankMode: process.env.IMMUNENET_RERANK_MODE === "always" || process.env.IMMUNENET_RERANK_MODE === "off" ? process.env.IMMUNENET_RERANK_MODE : "adaptive",
+              lexicalIds: storeHandle.lexical([query.symptom, query.context, query.rootCause].filter(Boolean).join(" ")),
+              maxSyncEmbed,
+              getVector: id => vectors.get(id),
+              putVector: (id, vector) => { storeHandle.putVector(id, model, vector); vectors.set(id, vector); },
+            });
+          }
+        }
+        const candidates = matches.candidates.filter(candidate => !storeHandle.get(candidate.id)?.retiredReason);
+        if (candidates.length) backgroundRefresh(storeHandle);
+        const second = candidates[1];
+        const top = candidates[0];
+        const margin = top?.rerankScore != null ? top.rerankScore - (second?.rerankScore ?? 0) : (top?.similarity ?? 0) - (second?.similarity ?? 0);
+        const high = Boolean(top && (matches.search.tier === "L0" || (((top.similarity ?? 0) >= 0.78 || (top.rerankScore ?? 0) >= 0.75) && (!second || margin >= 0.08))));
+        const compact = (high ? candidates.slice(0, 1) : candidates.slice(0, 3)).map(enrichCandidate);
+        const timing = { ...matches.search.timing, totalMs: performance.now() - started, syncMs, storeMs };
+        return result({ ...matches, status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? high ? "APPLY_AND_VERIFY" : "REVIEW_CANDIDATES" : "CONTINUE_WITHOUT_IMMUNENET", candidates: compact, search: { ...matches.search, timing } });
+      } catch (error) {
+        const code = error instanceof ConfigurationError ? "SIE_CONFIGURATION_REQUIRED" : "SIE_SEARCH_FAILED";
+        return result({ status: "SEARCH_UNAVAILABLE", code, ...(error instanceof ProviderError ? { reason: error.kind } : {}) }, true);
       }
-      const candidates = matches.candidates.filter(candidate => !active.get(candidate.id)?.retiredReason);
-      if (candidates.length) backgroundRefresh(active);
-      const second = candidates[1];
-      const top = candidates[0];
-      const margin = top?.rerankScore != null ? top.rerankScore - (second?.rerankScore ?? 0) : (top?.similarity ?? 0) - (second?.similarity ?? 0);
-      const high = Boolean(top && (matches.search.tier === "L0" || (((top.similarity ?? 0) >= 0.78 || (top.rerankScore ?? 0) >= 0.75) && (!second || margin >= 0.08))));
-      const compact = (high ? candidates.slice(0, 1) : candidates.slice(0, 3)).map(enrichCandidate);
-      const timing = { ...matches.search.timing, totalMs: performance.now() - started, syncMs, storeMs };
-      return result({ ...matches, status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? high ? "APPLY_AND_VERIFY" : "REVIEW_CANDIDATES" : "CONTINUE_WITHOUT_IMMUNENET", candidates: compact, search: { ...matches.search, timing } });
-    } catch (error) {
-      const code = error instanceof ConfigurationError ? "SIE_CONFIGURATION_REQUIRED" : "SIE_SEARCH_FAILED";
-      return result({ status: "SEARCH_UNAVAILABLE", code, ...(error instanceof ProviderError ? { reason: error.kind } : {}) }, true);
+    } finally {
+      activeSearches = Math.max(0, activeSearches - 1);
+      if (shouldWarmVectors && active) backgroundPreEmbed(active);
     }
   });
 
