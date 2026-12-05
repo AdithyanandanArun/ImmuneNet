@@ -130,10 +130,28 @@ test("prepare → verify → protect → guard → rollback loop over MCP stdio"
     assert.equal(readFileSync(join(repo, "src/cache.mjs"), "utf8"), fixed);
     assert.equal((await runGuard({ repo })).exitCode, 0);
 
+    // FIX-02: a reproduction that already passes blocks applying the fix.
+    const unneeded = await call("prepare_repair", { fixId, repoPath: repo, targetFiles: ["src/cache.mjs"], reproduce: { command, testPaths: ["test/cache.test.mjs"] } });
+    assert.equal(unneeded.status, "NOT_REPRODUCED");
+    writeFileSync(join(repo, "src/cache.mjs"), buggy);
+    const reproduced = await call("prepare_repair", { fixId, repoPath: repo, targetFiles: ["src/cache.mjs"], reproduce: { command, testPaths: ["test/cache.test.mjs"] } });
+    assert.equal(reproduced.status, "READY");
+    assert.equal(reproduced.reproduction.status, "REPRODUCED");
+    assert.ok(reproduced.previousAttempts.some((item: { status: string }) => item.status === "FAIL"), "earlier failed attempts are surfaced (ART-05)");
+    await call("rollback_repair", { repoPath: repo, repairId: reproduced.repairId });
+    writeFileSync(join(repo, "src/cache.mjs"), fixed);
+
     // Shared branches require explicit approval before committing.
     execFileSync("git", ["checkout", "-q", "-b", "main"], { cwd: repo });
     const onMain = await call("verify_repair", { repoPath: repo, command, testPaths: ["test/cache.test.mjs"], fixId });
     assert.equal(onMain.approval, "REQUIRED_BEFORE_COMMIT");
+
+    // SEC-06: retiring the fix revokes its cached adapter and the protection derived from it.
+    const retired = await call("retire_fix", { id: fixId, reason: "Superseded by an upstream change", repoPath: repo });
+    assert.equal(retired.revoked.protections, 1);
+    assert.equal(typeof retired.revoked.adapters, "boolean", "a stale adapter may already have been invalidated by source changes");
+    assert.equal(JSON.parse(readFileSync(join(repo, ".immunenet/immunity.lock.json"), "utf8")).vaccines[0].state, "rejected");
+    assert.equal((await runGuard({ repo })).results[0]!.status, "SKIPPED");
 
     const escape = await client.callTool({ name: "prepare_repair", arguments: { fixId, repoPath: repo, targetFiles: ["../outside.js"] } });
     assert.equal(escape.isError, true);

@@ -13,7 +13,7 @@ import { AdapterCache, matchDeterministicTemplate, renderRepairGuidance, runIsol
 import { analyzeImplementationRequest, detectProtectedCapabilityChanges, exploreScenario, isEvidenceValid } from "@immunenet/engine";
 import {
   createWatchHasher, currentBranch, detectRepoLanguage, diffSinceSnapshot, driftedSinceEvidence, environmentHash, fixDatabasePath, gitChangedPaths, hashRepoFiles, ImmunityConfigError,
-  impactedPaths, isSharedBranch, loadImmunity, protectInLock, readSnapshot, removeSnapshot, restoreSnapshot, runGuard, saveImmunity, snapshotFiles,
+  impactedPaths, isSharedBranch, loadImmunity, protectInLock, readAttempts, readSnapshot, recordAttempt, revokeFixInRepository, removeSnapshot, restoreSnapshot, runGuard, saveImmunity, snapshotFiles,
 } from "./repo-immunity.ts";
 import { openFixStore, transferRejectionReasons, type FixInput, type SavedFix } from "./fix-store.ts";
 import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixText, resolveHostedSieEnvironment } from "./fix-sync.ts";
@@ -165,6 +165,7 @@ export function registerFixTools(server: McpServer) {
   /** Repository-scoped adapter and protection state for a fix (MEM-03, FIX-01). */
   function repoState(repoPath: string | undefined, fixId: string) {
     if (!repoPath) return {};
+    try { if (getStore().get(fixId)?.retiredReason) return {}; } catch { /* store optional */ }
     const repo = resolve(repoPath);
     if (!existsSync(repo)) return {};
     try {
@@ -476,14 +477,15 @@ export function registerFixTools(server: McpServer) {
   });
 
   server.registerTool("retire_fix", {
-    description: "Retire a stale or incorrect fix by its ID and record why. Retired fixes are excluded from recommendations.",
-    inputSchema: z.strictObject({ id: fixId, reason: fixText(500) }),
+    description: "Retire a stale or incorrect fix by its ID and record why. Retired fixes are excluded from recommendations; with repoPath, cached adapters and protections derived from it are revoked in that repository.",
+    inputSchema: z.strictObject({ id: fixId, reason: fixText(500), repoPath: fixText(500).refine(value => isAbsolute(value), "repoPath must be absolute").optional() }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
-  }, (change) => {
+  }, ({ repoPath, ...change }) => {
     try {
       const status = getStore().mutate({ ...change, type: "retire" });
       void sync?.refresh();
-      return result({ status, id: change.id }, status === "NOT_FOUND");
+      const revoked = repoPath && status !== "NOT_FOUND" ? revokeFixInRepository(resolve(repoPath), change.id, change.reason) : undefined;
+      return result({ status, id: change.id, ...(revoked ? { revoked } : {}) }, status === "NOT_FOUND");
     } catch {
       return result({ code: "FIX_STORE_UNAVAILABLE" }, true);
     }
@@ -499,14 +501,30 @@ export function registerFixTools(server: McpServer) {
 
   server.registerTool("prepare_repair", {
     description: "Prepare to apply a saved fix in a repository: snapshots target files for rollback, selects the execution path (cached adapter, deterministic template, guided, or fallback) and returns concise repair guidance. Call verify_repair after editing.",
-    inputSchema: z.strictObject({ fixId, repoPath: repoPathInput, targetFiles: z.array(relPath).min(1).max(20), symbol: fixText(200).optional() }),
+    inputSchema: z.strictObject({
+      fixId, repoPath: repoPathInput, targetFiles: z.array(relPath).min(1).max(20), symbol: fixText(200).optional(),
+      reproduce: z.strictObject({ command: commandInput, testPaths: z.array(relPath).min(1).max(20), timeoutMs: z.number().int().min(1_000).max(600_000).optional() }).optional(),
+    }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  }, ({ fixId: id, repoPath, targetFiles, symbol }) => {
+  }, async ({ fixId: id, repoPath, targetFiles, symbol, reproduce }) => {
     let fix: SavedFix | undefined;
     try { fix = getStore().get(id); } catch { return result({ code: "FIX_STORE_UNAVAILABLE" }, true); }
     if (!fix || fix.retiredReason) return result({ status: "NOT_FOUND", id }, true);
     try {
       const repo = resolve(repoPath);
+      // FIX-02: confirm the failure reproduces before changing code; a passing check means this fix is not needed here.
+      let reproduction: { status: "REPRODUCED" | "NOT_REPRODUCED" | "INCONCLUSIVE"; exitCode: number | null; outputTail?: string } | undefined;
+      if (reproduce) {
+        const run = await runIsolatedRegressionCheck({ cwd: repo, command: reproduce.command, timeoutMs: reproduce.timeoutMs ?? 120_000,
+          readOnlyTestPaths: reproduce.testPaths.map(path => resolve(repo, path)) });
+        reproduction = { status: run.exitCode === null ? "INCONCLUSIVE" : run.passed ? "NOT_REPRODUCED" : "REPRODUCED", exitCode: run.exitCode,
+          ...(run.passed ? {} : { outputTail: (run.stderrTail || run.stdoutTail).slice(-400) }) };
+        if (reproduction.status === "NOT_REPRODUCED") {
+          recordAttempt(repo, { at: new Date().toISOString(), fixId: id, status: "NOT_REPRODUCED", exitCode: run.exitCode, command: reproduce.command });
+          return result({ status: "NOT_REPRODUCED", reproduction, next: "The check already passes: do not apply this fix. Report not_applicable if it does not fit, or refine the reproduction." });
+        }
+      }
+      const previousAttempts = readAttempts(repo, id).filter(item => item.status !== "PASS").slice(-3);
       const snapshot = snapshotFiles(repo, targetFiles, id);
       const candidate = enrichCandidate({ ...fix, applicability: { verdict: "APPLICABLE", confidence: 0.8, reasons: [], contradictions: [], prerequisiteMatch: "NEUTRAL", adjustedScore: 0.8 } }, repo);
       const state = repoState(repo, id);
@@ -516,6 +534,8 @@ export function registerFixTools(server: McpServer) {
       return result({
         status: "READY",
         repairId: snapshot.id,
+        ...(reproduction ? { reproduction } : {}),
+        ...(previousAttempts.length ? { previousAttempts: previousAttempts.map(({ at, status, exitCode, patchDigest }) => ({ at, status, exitCode, ...(patchDigest ? { patchDigest } : {}) })) } : {}),
         executionPath: candidate.executionPath,
         guidance,
         constraints: candidate.artifact.constraints,
@@ -577,6 +597,11 @@ export function registerFixTools(server: McpServer) {
         ...(patch ? { patchDigest: digestJson({ patch }), changedFiles: targets.filter(file => patch.includes(`a/${file}`)) } : {}),
         branch: branch ?? null,
       };
+      recordAttempt(repo, {
+        at: new Date().toISOString(), ...(effectiveFixId ? { fixId: effectiveFixId } : {}),
+        status: run.passed ? "PASS" : run.exitCode === null ? "INCONCLUSIVE" : run.testIntegrityOk ? "FAIL" : "TEST_FILES_MODIFIED",
+        exitCode: run.exitCode, command, ...(patch ? { patchDigest: digestJson({ patch }) } : {}),
+      });
       if (!run.passed) {
         const restored = rollbackOnFail && repairId ? restoreSnapshot(repo, repairId) : undefined;
         if (protect && effectiveFixId && run.exitCode !== null && run.testIntegrityOk) {

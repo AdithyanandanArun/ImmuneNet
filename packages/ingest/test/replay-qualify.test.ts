@@ -61,7 +61,7 @@ test("test commands follow the project's own runner", () => {
   const root = mkdtempSync(join(tmpdir(), "immunenet-replay-cmd-"));
   try {
     writeFileSync(join(root, "package.json"), JSON.stringify({ devDependencies: { vitest: "3" } }));
-    assert.deepEqual(inferTestCommand(root, ["a.test.ts"]), ["npx", "--no-install", "vitest", "run", "a.test.ts"]);
+    assert.deepEqual(inferTestCommand(root, ["a.test.ts"]), ["node_modules/.bin/vitest", "run", "a.test.ts"]);
     rmSync(join(root, "package.json"));
     assert.deepEqual(inferTestCommand(root, ["tests/test_x.py"]), ["python", "-m", "pytest", "-q", "tests/test_x.py"]);
   } finally {

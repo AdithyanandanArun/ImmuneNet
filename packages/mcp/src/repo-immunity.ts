@@ -13,7 +13,7 @@ import {
 } from "@immunenet/engine";
 import { dependencyClosure, dependentClosure, updateCapabilityIndex, type CapabilityIndex } from "@immunenet/indexer";
 import { digestJson } from "@immunenet/protocol";
-import { runIsolatedRegressionCheck } from "./fix-repair.ts";
+import { AdapterCache, runIsolatedRegressionCheck } from "./fix-repair.ts";
 
 /**
  * Repository immune memory (MEM-01..05, PRE-04/05, FIX-06).
@@ -34,7 +34,7 @@ const MAX_ENTRIES = 500;
 
 export class ImmunityConfigError extends Error {}
 
-const IGNORED = ["repairs/", "*.tmp", "index.json"];
+const IGNORED = ["repairs/", "*.tmp", "index.json", "attempts.jsonl"];
 
 function ensureIgnore(root: string) {
   const path = join(root, ".immunenet", ".gitignore");
@@ -445,4 +445,54 @@ export function detectRepoLanguage(repo: string): string | undefined {
 export function fixDatabasePath(env: NodeJS.ProcessEnv, namespace?: string) {
   const localPath = resolve(env.IMMUNENET_FIX_DB?.trim() || join(homedir(), ".immunenet", "fixes.sqlite3"));
   return namespace ? `${localPath}.team-${namespace}` : localPath;
+}
+
+// --- Repair attempt history (ART-05) and revocation cascade (SEC-06) ---
+
+const ATTEMPTS = join(".immunenet", "attempts.jsonl");
+
+export type RepairAttempt = { at: string; fixId?: string; status: "PASS" | "FAIL" | "INCONCLUSIVE" | "TEST_FILES_MODIFIED" | "NOT_REPRODUCED";
+  patchDigest?: string; exitCode: number | null; command: string[]; note?: string };
+
+/** Appends a repair attempt, successful or not, so failed strategies and their exceptions are not retried blindly. */
+export function recordAttempt(repo: string, attempt: RepairAttempt) {
+  const path = join(resolve(repo), ATTEMPTS);
+  mkdirSync(dirname(path), { recursive: true });
+  ensureIgnore(resolve(repo));
+  let existing = "";
+  try { existing = readFileSync(path, "utf8"); } catch { /* first attempt */ }
+  const lines = existing.split("\n").filter(Boolean).slice(-199);
+  writeFileSync(path, `${[...lines, JSON.stringify(attempt)].join("\n")}\n`);
+}
+
+export function readAttempts(repo: string, fixId?: string): RepairAttempt[] {
+  try {
+    return readFileSync(join(resolve(repo), ATTEMPTS), "utf8").split("\n").filter(Boolean).flatMap(line => {
+      try { return [JSON.parse(line) as RepairAttempt]; } catch { return []; }
+    }).filter(item => !fixId || item.fixId === fixId);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * SEC-06: when a fix is retired or revoked, its cached adapters, the protections derived from it and
+ * discoveries that cite it stop being trusted in this repository.
+ */
+export function revokeFixInRepository(repo: string, fixId: string, reason: string) {
+  const root = resolve(repo);
+  const adapters = new AdapterCache({ repoPath: root }).revokeArtifact(fixId);
+  let protections = 0;
+  try {
+    const lock = loadImmunity(root);
+    for (const entry of lock.vaccines) {
+      if (entry.fixId !== fixId && entry.digest !== fixId) continue;
+      entry.state = "rejected";
+      delete entry.cachedEvidence;
+      entry.history = [...(entry.history ?? []), { at: new Date().toISOString(), status: "ERROR" as const, outputDigest: digestJson({ revoked: reason }) }].slice(-HISTORY_LIMIT);
+      protections++;
+    }
+    if (protections) saveImmunity(root, lock);
+  } catch { /* an invalid lock is reported by guard */ }
+  return { adapters, protections };
 }

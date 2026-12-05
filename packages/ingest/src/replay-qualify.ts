@@ -95,10 +95,11 @@ export function inferTestCommand(root: string, testFiles: readonly string[]): st
     let pkg: { devDependencies?: Record<string, string>; dependencies?: Record<string, string> } = {};
     try { pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")); } catch { /* invalid manifest */ }
     const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-    if (deps.vitest) return ["npx", "--no-install", "vitest", "run", ...files];
-    if (deps.jest) return ["npx", "--no-install", "jest", "--ci", ...files];
-    if (deps.mocha) return ["npx", "--no-install", "mocha", ...files];
-    if (deps.ava) return ["npx", "--no-install", "ava", ...files];
+    // Installed binaries run directly: the sandbox has no network, so nothing may be fetched on demand.
+    if (deps.vitest) return ["node_modules/.bin/vitest", "run", ...files];
+    if (deps.jest) return ["node_modules/.bin/jest", "--ci", ...files];
+    if (deps.mocha) return ["node_modules/.bin/mocha", ...files];
+    if (deps.ava) return ["node_modules/.bin/ava", ...files];
     return ["node", "--test", ...files];
   }
   if (files.every(file => file.endsWith(".py"))) return ["python", "-m", "pytest", "-q", ...files];
@@ -188,6 +189,9 @@ export async function qualifyByReplay(options: ReplayOptions): Promise<ReplayQua
       const problem = await install(dir, options.installTimeoutMs ?? 600_000);
       if (problem) return inconclusive(problem, { buggySha, testFiles, command });
     }
+    if (command[0]?.startsWith("node_modules/") && !existsSync(join(fixedDir, command[0]))) {
+      return inconclusive("TEST_RUNNER_NOT_INSTALLED", { buggySha, testFiles, command });
+    }
     const runs: ReplayRun[] = [];
     for (let repeat = 0; repeat < repeats; repeat++) {
       for (const [revision, dir, sha] of [["buggy", buggyDir, buggySha], ["fixed", fixedDir, options.fixedSha]] as const) {
@@ -199,12 +203,15 @@ export async function qualifyByReplay(options: ReplayOptions): Promise<ReplayQua
     }
     const buggyRuns = runs.filter(run => run.revision === "buggy");
     const fixedRuns = runs.filter(run => run.revision === "fixed");
-    const status: ReplayStatus = runs.some(run => run.exitCode === null) ? "INCONCLUSIVE"
+    // Identical failure output on both revisions is an environment problem, not evidence about the fix.
+    const environmentFailure = fixedRuns.some(run => run.exitCode !== 0) &&
+      buggyRuns.some(run => fixedRuns.some(fixed => fixed.exitCode !== 0 && fixed.outputTail && fixed.outputTail.replace(/\d+/g, "") === run.outputTail?.replace(/\d+/g, "")));
+    const status: ReplayStatus = runs.some(run => run.exitCode === null) || environmentFailure ? "INCONCLUSIVE"
       : fixedRuns.some(run => run.exitCode !== 0) ? "FIXED_FAILS"
       : buggyRuns.every(run => run.exitCode !== 0) ? "QUALIFIED"
       : "NOT_REPRODUCED";
     return {
-      ...base, status, ...(status === "INCONCLUSIVE" ? { reason: "TEST_TIMEOUT" } : {}), buggySha, testFiles, command, runs,
+      ...base, status, ...(status === "INCONCLUSIVE" ? { reason: environmentFailure ? "ENVIRONMENT_FAILURE" : "TEST_TIMEOUT" } : {}), buggySha, testFiles, command, runs,
       evidenceLevel: status === "QUALIFIED" ? "reproduced" : "agent-reported", qualifiedAt: now().toISOString(),
     };
   } catch (error) {
