@@ -181,6 +181,21 @@ function tokensPanel(me: Me, tokens: ApiKey[], csrfToken: string): string {
   </section>`;
 }
 
+function communityPanel(csrfToken: string, hasOrganization: boolean): string {
+  return `<section class="detail-panel community-panel" aria-labelledby="community-title">
+    <p class="eyebrow">OPEN SOURCE</p>
+    <h2 id="community-title">Community fix library</h2>
+    <p class="muted">Browse verified fixes from open-source projects, or import them into the active workspace for MCP search.</p>
+    <div class="inline-form"><a class="button secondary" href="/fixes">Browse fix library</a>
+      <form method="post" action="/account/import-community" class="inline-form">
+        ${csrfField(csrfToken)}
+        <button class="button" type="submit"${hasOrganization ? "" : " disabled"}>Import community fixes</button>
+      </form>
+    </div>
+    ${hasOrganization ? "" : `<p class="muted">Create or switch to a workspace before importing fixes.</p>`}
+  </section>`;
+}
+
 export function accountPage({ csrfToken, me, tokens, newToken, flash, error, publicApiUrl }: {
   csrfToken: string;
   me: Me;
@@ -212,6 +227,7 @@ export function accountPage({ csrfToken, me, tokens, newToken, flash, error, pub
     ${errorBlock(error)}
     ${reveal}
     ${quickstart(publicApiUrl, newToken, me.sieProxyEnabled)}
+    ${communityPanel(csrfToken, Boolean(active))}
     <div class="account-grid">
       ${organizationsPanel(me, csrfToken)}
       ${tokensPanel(me, tokens, csrfToken)}

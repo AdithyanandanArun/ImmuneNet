@@ -7,6 +7,7 @@ import { canonicalJson, digestJson, parseManifest } from "@immunenet/protocol";
 import { RegistryInputError, registryQueries } from "./registry.ts";
 import { FixSyncError, appendFixEvent, parseFixEvent, readFixFeed } from "./fix-sync.ts";
 import { AuthError, handleAuthRoute } from "./auth.ts";
+import { listCommunityFixes } from "./community.ts";
 import { handleSieProxy, probeSieProxy } from "./sie-proxy.ts";
 import { metrics, normalizeRoute, recordRequest } from "./telemetry.ts";
 
@@ -296,7 +297,7 @@ const server = createServer(async (request, response) => {
   try {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://localhost");
     route = normalizeRoute(pathname);
-    if (/^\/api\/v1\/(auth\/|orgs$|tokens(?:\/|$)|sie\/)/.test(pathname) || pathname === "/api/v1/fixes") response.setHeader("cache-control", "no-store");
+    if (/^\/api\/v1\/(auth\/|orgs$|tokens(?:\/|$)|sie\/|community\/import$)/.test(pathname) || pathname === "/api/v1/fixes") response.setHeader("cache-control", "no-store");
     if (request.method === "GET") {
       if (pathname === "/metrics") { response.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(metrics()); return; }
       if (pathname === "/readyz") { const ready = await registry.ready(); const sie = await probeSieProxy(); const ok = ready && sie !== "unavailable"; return reply(response, ok ? 200 : 503, { ready, sieProxy: sie }); }
@@ -305,6 +306,10 @@ const server = createServer(async (request, response) => {
       if (pathname.startsWith("/api/v1/sie/")) { const handled = await handleSieProxy(request, response, pathname, authenticate); if (handled) return; }
       if (pathname === "/healthz") { const ready = await registry.ready(); return reply(response, ready ? 200 : 503, { ready }); }
       if (pathname === "/api/v1/vaccines") return reply(response, 200, await registry.explore(searchParams));
+      if (pathname === "/api/v1/community/fixes") {
+        response.setHeader("cache-control", "public, max-age=60");
+        return reply(response, 200, listCommunityFixes(searchParams));
+      }
       if (pathname === "/api/v1/changes") return reply(response, 200, await registry.changes(searchParams));
       if (pathname === "/api/v1/fixes") {
         if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });

@@ -12,6 +12,7 @@ COPY package.json package-lock.json ./
 COPY apps/ ./apps/
 COPY packages/ ./packages/
 COPY infra/db/ ./infra/db/
+COPY data/ ./data/
 COPY --chmod=0755 infra/render/start-api.sh ./infra/render/start-api.sh
 RUN npm ci --omit=dev --ignore-scripts
 USER node

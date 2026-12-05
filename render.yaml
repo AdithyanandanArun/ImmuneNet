@@ -28,6 +28,8 @@ services:
         value: "1"
       - key: IMMUNENET_FIX_SYNC
         value: "1"
+      - key: IMMUNENET_SEED_COMMUNITY_FIXES
+        value: "1"
       - key: IMMUNENET_SELF_SERVE_AUTH
         value: "1"
       - key: IMMUNENET_SIE_PROXY

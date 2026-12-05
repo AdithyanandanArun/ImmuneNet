@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import type pg from "pg";
 import { authEvent } from "./telemetry.ts";
 import { sieProxyEnabled } from "./sie-proxy.ts";
+import { communitySeedEnabled, seedCommunityFixesForOrg } from "./community.ts";
 
 export class AuthError extends Error {
   readonly status: number;
@@ -55,7 +56,7 @@ export async function handleAuthRoute(pool: pg.Pool, req: IncomingMessage, pathn
   if (pathname === "/api/v1/auth/providers" && req.method === "GET") {
     const self = enabled(); return ok({ enabled: self, password: self, github: self && Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) });
   }
-  const paths = ["/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/github/exchange", "/api/v1/auth/logout", "/api/v1/auth/me", "/api/v1/auth/active-org", "/api/v1/orgs", "/api/v1/tokens"];
+  const paths = ["/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/github/exchange", "/api/v1/auth/logout", "/api/v1/auth/me", "/api/v1/auth/active-org", "/api/v1/orgs", "/api/v1/tokens", "/api/v1/community/import"];
   const revokePath = /^\/api\/v1\/tokens\/([^/]+)(?:\/revoke)?$/.exec(pathname);
   if (!paths.includes(pathname) && !revokePath) return null;
   if (pathname !== "/api/v1/auth/providers" && !enabled()) throw new AuthError(503, "SELF_SERVE_AUTH_DISABLED", "Self-serve authentication is disabled");
@@ -77,6 +78,7 @@ export async function handleAuthRoute(pool: pg.Pool, req: IncomingMessage, pathn
       await client.query("INSERT INTO immunenet.memberships(org_id,user_id,role) VALUES($1,$2,'admin')", [org.id, user.id]);
       const session = await createSession(client, user.id, org.id), orgs = [{ id: org.id, slug: org.slug, role: "admin" }];
       await client.query("COMMIT"); authEvent("register");
+      if (communitySeedEnabled()) await seedCommunityFixesForOrg(pool, org.id, user.id).catch(() => undefined);
       return ok({ sessionToken: session.token, expiresAt: session.expiresAt, user: { id: user.id, email, displayName }, activeOrgId: org.id, organizations: orgs }, 201);
     } catch (e) { await client.query("ROLLBACK").catch(() => undefined); throw e; } finally { client.release(); }
   }
@@ -105,8 +107,10 @@ export async function handleAuthRoute(pool: pg.Pool, req: IncomingMessage, pathn
       if (!user) ({ rows: [user] } = await client.query("SELECT id FROM immunenet.users WHERE subject=$1", [subject]));
       await client.query("INSERT INTO immunenet.user_identities(provider,provider_user_id,user_id,login,email) VALUES('github',$1,$2,$3,$4) ON CONFLICT(provider,provider_user_id) DO UPDATE SET login=EXCLUDED.login,email=EXCLUDED.email", [String(profile.id), user.id, profile.login, profile.email ?? null]);
       let orgs = await organizations(client, user.id);
-      if (!orgs.length) { const slug = `${profile.login.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 35) || "github"}-${randomBytes(3).toString("hex")}`; const { rows: [org] } = await client.query("INSERT INTO immunenet.organizations(slug) VALUES($1) RETURNING id,slug", [slug]); await client.query("INSERT INTO immunenet.memberships(org_id,user_id,role) VALUES($1,$2,'admin')", [org.id, user.id]); orgs = [{ id: org.id, slug: org.slug, role: "admin" }]; }
+      const createdOrg = !orgs.length;
+      if (createdOrg) { const slug = `${profile.login.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 35) || "github"}-${randomBytes(3).toString("hex")}`; const { rows: [org] } = await client.query("INSERT INTO immunenet.organizations(slug) VALUES($1) RETURNING id,slug", [slug]); await client.query("INSERT INTO immunenet.memberships(org_id,user_id,role) VALUES($1,$2,'admin')", [org.id, user.id]); orgs = [{ id: org.id, slug: org.slug, role: "admin" }]; }
       const session = await createSession(client, user.id, orgs[0]?.id ?? null); await client.query("COMMIT"); authEvent("github_login");
+      if (createdOrg && communitySeedEnabled()) await seedCommunityFixesForOrg(pool, orgs[0]!.id, user.id).catch(() => undefined);
       return ok({ sessionToken: session.token, expiresAt: session.expiresAt, user: { id: user.id, email: profile.email ?? null, displayName: profile.name || profile.login, githubLogin: profile.login }, activeOrgId: orgs[0]?.id ?? null, organizations: orgs });
     } catch (e) { await client.query("ROLLBACK").catch(() => undefined); throw e; } finally { client.release(); }
   }
@@ -116,7 +120,12 @@ export async function handleAuthRoute(pool: pg.Pool, req: IncomingMessage, pathn
   if (pathname === "/api/v1/auth/me" && req.method === "GET") { const s = await requireSession(pool, req); return ok({ user: userPayload({ ...s, user_id: s.user_id }), activeOrgId: s.active_org_id, organizations: s.organizations, sieProxyEnabled: sieProxyEnabled() }); }
   if (pathname === "/api/v1/orgs" && req.method === "POST") {
     const s = await requireSession(pool, req), input = await readBody(req), slug = validateSlug(input.slug), client = await pool.connect();
-    try { await client.query("BEGIN"); const { rows: [org] } = await client.query("INSERT INTO immunenet.organizations(slug) VALUES($1) RETURNING id,slug", [slug]); await client.query("INSERT INTO immunenet.memberships(org_id,user_id,role) VALUES($1,$2,'admin')", [org.id, s.user_id]); await client.query("UPDATE immunenet.user_sessions SET active_org_id=$1 WHERE token_hash=$2", [org.id, sessionHash(String(req.headers["x-immunenet-session"]))]); await client.query("COMMIT"); return ok({ org: { id: org.id, slug: org.slug, role: "admin" }, activeOrgId: org.id }, 201); } catch (e) { await client.query("ROLLBACK").catch(() => undefined); throw e; } finally { client.release(); }
+    try { await client.query("BEGIN"); const { rows: [org] } = await client.query("INSERT INTO immunenet.organizations(slug) VALUES($1) RETURNING id,slug", [slug]); await client.query("INSERT INTO immunenet.memberships(org_id,user_id,role) VALUES($1,$2,'admin')", [org.id, s.user_id]); await client.query("UPDATE immunenet.user_sessions SET active_org_id=$1 WHERE token_hash=$2", [org.id, sessionHash(String(req.headers["x-immunenet-session"]))]); await client.query("COMMIT"); if (communitySeedEnabled()) await seedCommunityFixesForOrg(pool, org.id, s.user_id).catch(() => undefined); return ok({ org: { id: org.id, slug: org.slug, role: "admin" }, activeOrgId: org.id }, 201); } catch (e) { await client.query("ROLLBACK").catch(() => undefined); throw e; } finally { client.release(); }
+  }
+  if (pathname === "/api/v1/community/import" && req.method === "POST") {
+    const s = await requireSession(pool, req);
+    if (!s.active_org_id) bad("No active organization");
+    return ok(await seedCommunityFixesForOrg(pool, s.active_org_id, s.user_id));
   }
   if (pathname === "/api/v1/auth/active-org" && req.method === "POST") { const s = await requireSession(pool, req), input = await readBody(req); if (typeof input.orgId !== "string") bad("orgId is required"); await membership(pool, s.user_id, input.orgId); await pool.query("UPDATE immunenet.user_sessions SET active_org_id=$1 WHERE token_hash=$2", [input.orgId, sessionHash(String(req.headers["x-immunenet-session"]))]); return ok({ activeOrgId: input.orgId }); }
   if (pathname === "/api/v1/tokens" && req.method === "GET") {

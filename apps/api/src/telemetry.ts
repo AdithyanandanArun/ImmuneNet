@@ -4,6 +4,8 @@ const started = Date.now();
 const counts = new Map<string, number>();
 function inc(key: string) { counts.set(key, (counts.get(key) ?? 0) + 1); }
 export function normalizeRoute(path: string) {
+  const communityRoute = /^\/api\/v1\/community\/(fixes|import)(?:\/.*)?$/.exec(path);
+  if (communityRoute) return `/api/v1/community/${communityRoute[1]}`;
   return path.replace(/\/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, "/:id")
     .replace(/\/sha256:[0-9a-f]{64}/gi, "/:digest")
     .replace(/\/api\/v1\/sie\/v1\/(models|encode|score|extract)\/.*$/, "/api/v1/sie/v1/$1/:model")

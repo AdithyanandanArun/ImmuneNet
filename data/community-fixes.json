@@ -1,0 +1,1743 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-05T09:53:56.937Z",
+  "items": [
+    {
+      "eventId": "a24e297b-09e4-4605-874d-23bae6692206",
+      "id": "sha256:d823971fd763bfe313926e5e0287e38f3eb40e4598945f2151df17b57dc6a6fe",
+      "createdAt": "2026-11-22T20:47:42Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "niche",
+      "repo": "colinhacks/zod",
+      "license": "MIT",
+      "prNumber": 6765,
+      "sourceUrl": "https://github.com/colinhacks/zod/pull/6765",
+      "commitSha": "d40c329910436e528d3c26cb1b9179e05abebf05",
+      "tags": [
+        "zod",
+        "zod-v4",
+        "memory-leak",
+        "recursive-schema",
+        "exception-safety"
+      ],
+      "fix": {
+        "title": "Zod v4 memoizer leaks entries and skips issues when a recursive parse throws",
+        "symptom": "Validating a recursive schema leaks memory when a transform throws or an async check is hit synchronously: 2,000 ~standard.validate calls on a small tree retained 2.8 MB. If a refine catches the throw, the outer parse can then silently skip validation issues for shared references.",
+        "context": "TypeScript, Zod v4 recursive or cyclic schemas with the memoizer, throwing transforms, async refinements, Standard Schema validate.",
+        "rootCause": "The memoizer keeps a stack of unfinished entries and popped it only on normal return. A throw skipped every pop, so entries stayed reachable. When an inner throw was caught, the outer parse popped a stranger's entry and left its own looking unfinished, so later references were treated as back-edges and their issues skipped.",
+        "resolution": "Wrap each memoized visit in try/catch/finally: record the stack depth before calling the base parser, on throw truncate the open, dependency and low-link stacks back to that depth and rethrow, and reset the handoff variable in finally. Any manual stack used during recursion must be unwound exception-safely.",
+        "verification": {
+          "check": "Run packages/zod/src/v4/classic/tests/cyclic-data.test.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "b258bc7b-ea9a-47c5-86f2-78c091f8d920",
+      "id": "sha256:dc923bcb754c9c2d3c1f6ab364690c251812359ca257089b1e20ebaa2a43b3f1",
+      "createdAt": "2026-11-22T20:43:42Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "niche",
+      "repo": "colinhacks/zod",
+      "license": "MIT",
+      "prNumber": 6772,
+      "sourceUrl": "https://github.com/colinhacks/zod/pull/6772",
+      "commitSha": "43f0ef43ff7ce8042f02ed92f21a6420ebe47aaa",
+      "tags": [
+        "zod",
+        "union",
+        "error-explosion",
+        "recursive-schema",
+        "performance"
+      ],
+      "fix": {
+        "title": "Zod v4 recursive union errors grow exponentially and can reach hundreds of MB",
+        "symptom": "A failing parse of a recursive z.union builds an error that doubles at every nesting level: 348 bytes of JSON produced a 466 MB error.message, and .format() or JSON.stringify(error.issues) walks every path. Expression trees and ASTs modelled as plain unions hit k^depth growth.",
+        "context": "TypeScript, Zod v4 recursive z.union, ASTs or expression trees validated from untrusted input.",
+        "rootCause": "Every failed union option stored its full issue list in invalid_union.errors. Options that parse the same child each carried that child's entire nested error, multiplying at each level.",
+        "resolution": "Report an issue that every option produces identically only once, at its own path beside the union, using a depth-capped structural comparison. If this leaves an option with no issues of its own, treat it as the closest match and report only the shared issues. Prefer z.discriminatedUnion for recursive node kinds; with Zod Mini register the memoizer for recursive unions, otherwise parse time also doubles per level.",
+        "verification": {
+          "check": "Run packages/zod/src/v4/classic/tests/union.test.ts and cyclic-data.test.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "180f129a-56b8-4e9f-8b3b-ebca11872f5e",
+      "id": "sha256:4bf0b9532e139a4732b628714fbea27481611284424e6fdac73402375b646a75",
+      "createdAt": "2026-12-02T03:22:07Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "common-ai-trap",
+      "repo": "colinhacks/zod",
+      "license": "MIT",
+      "prNumber": 6789,
+      "sourceUrl": "https://github.com/colinhacks/zod/pull/6789",
+      "commitSha": "d0e9ecbeee66b84463228edf1b777dca7a7659d3",
+      "tags": [
+        "zod",
+        "json-schema",
+        "allof",
+        "additionalproperties",
+        "validation-bypass"
+      ],
+      "fix": {
+        "title": "z.fromJSONSchema allOf accepts keys that one member forbids",
+        "symptom": "additionalProperties: false stops being enforced next to any open allOf member, even an empty schema: { a: 1, role: 'admin' } passes validation. anyOf and oneOf beside a typed object, propertyNames and closed patternProperties are affected too.",
+        "context": "TypeScript, Zod v4 z.fromJSONSchema and z.toJSONSchema (since 4.3.2).",
+        "rootCause": "The importer translated allOf into z.intersection, which deliberately ignores a key rejected by only one side. JSON Schema conjunction requires every member to validate independently, so the two semantics differ.",
+        "resolution": "Build every JSON Schema conjunction through one helper that creates an intersection marked independent, so both sides' issues are reported as they are. Have toJSONSchema emit such an intersection as a plain allOf rather than folding members into one open object, preserving additionalProperties: false on round trip. Leave ordinary z.intersection semantics unchanged. Note that re-importing an intersection of two strict objects with ids now correctly rejects their combined keys.",
+        "verification": {
+          "check": "Run packages/zod/src/v4/classic/tests/from-json-schema.test.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "f3b21281-c0e7-459b-86e7-fd2e7d623bf7",
+      "id": "sha256:19cb94e0ed4a49707caca3935426f03e3ef5ddd1d6bc00d4837e6bd623b01bab",
+      "createdAt": "2026-12-02T04:24:27Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "niche",
+      "repo": "colinhacks/zod",
+      "license": "MIT",
+      "prNumber": 6790,
+      "sourceUrl": "https://github.com/colinhacks/zod/pull/6790",
+      "commitSha": "c2f7775808bd38e051850ec347005529f786f5d5",
+      "tags": [
+        "zod",
+        "zod-v4",
+        "intersection",
+        "record",
+        "validation-bypass"
+      ],
+      "fix": {
+        "title": "Zod v4 intersection passes input whose record key was rejected before pipe or refine ran",
+        "symptom": "safeParse succeeds on input that should fail: a z.record with a key regex followed by .pipe() or .refine(), intersected with a loose object, accepts { role: 'admin' }. The pipe or refinement never sees the input and the invalid_key issue vanishes.",
+        "context": "TypeScript, Zod v4 (regression since 4.5.0), z.intersection combined with records or strict objects that reject keys, plus checks, pipes or unions.",
+        "rootCause": "The intersection drops a key issue when the other operand accepts that key. But when the rejecting side had an issue that skipped its checks, stopped a pipe, or left a union without an adopted option, its value was unfinished, and discarding the key issue turned a partial parse into success.",
+        "resolution": "Mark the parse payload as stopped whenever a check is skipped due to an abort, a pipe halts, or a union adopts no option. Have the intersection reconcile a rejected key against the other side only if the rejecting side actually finished parsing; otherwise keep its key issues unless another issue already fails the parse. When upgrading, add a negative test for intersections whose security checks live in refine or pipe.",
+        "verification": {
+          "check": "Run packages/zod/src/v4/classic/tests/intersection.test.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "3d3c3043-0bb6-44c3-8fe7-81cc1ebeb190",
+      "id": "sha256:0a2bbb97b47b7fbb562da700b5ce33cfbe2851653f595e3b5fb3a304554f139a",
+      "createdAt": "2026-09-15T17:52:27Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "common-ai-trap",
+      "repo": "expressjs/express",
+      "license": "MIT",
+      "prNumber": 7459,
+      "sourceUrl": "https://github.com/expressjs/express/pull/7459",
+      "commitSha": "9a34acf03cb818ff3f8bc40e44176e277a25cbb9",
+      "tags": [
+        "express",
+        "etag",
+        "transfer-encoding",
+        "content-length",
+        "regression"
+      ],
+      "fix": {
+        "title": "Express res.send stops generating ETags when Transfer-Encoding is set",
+        "symptom": "Responses sent with res.send after Transfer-Encoding has been set no longer get an automatic ETag header, so conditional requests and 304 caching silently stop working for them.",
+        "context": "Node.js, Express res.send with a pre-existing Transfer-Encoding header and the default etag fn.",
+        "rootCause": "An earlier fix that avoided sending Content-Length together with Transfer-Encoding also moved the body length calculation inside the same condition. ETag generation depends on that length, so it was skipped as a side effect.",
+        "resolution": "Separate computing a value from emitting a header: always calculate the body length whenever there is a chunk, and apply only the res.set('Content-Length', len) call conditionally on Transfer-Encoding being absent. ETag generation can then use the length in both cases.",
+        "verification": {
+          "check": "Run test/res.send.js and confirm an ETag is present and Content-Length absent when Transfer-Encoding is set.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "49feda8d-1e07-4310-89cd-5b6c44da222b",
+      "id": "sha256:37e37126057afff7012fe099d8c9a3dd96450f55b1eca073d79e9711daea5c6a",
+      "createdAt": "2026-08-12T10:32:57Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "niche",
+      "repo": "fastify/fastify",
+      "license": "MIT",
+      "prNumber": 6860,
+      "sourceUrl": "https://github.com/fastify/fastify/pull/6860",
+      "commitSha": "e4ffc205328db294d550c5855d2573b33f5e9d62",
+      "tags": [
+        "fastify",
+        "headers",
+        "reply-raw",
+        "removeheader",
+        "node-http"
+      ],
+      "fix": {
+        "title": "Fastify reply.removeHeader leaves headers set via reply.raw.setHeader",
+        "symptom": "After reply.removeHeader(name), a header set through reply.raw.setHeader is still returned by getHeader, getHeaders and hasHeader and is still sent to the client.",
+        "context": "Node.js, Fastify reply API mixed with raw ServerResponse header methods, for example Node-style middleware writing to reply.raw.",
+        "rootCause": "removeHeader deleted only from Fastify's internal header map, while the read APIs and the wire output also include headers stored on the underlying raw response.",
+        "resolution": "Lowercase the key once, delete it from the internal header map, and also call reply.raw.removeHeader(key) when headers have not been sent yet. Keep the headersSent guard so calling it after transmission remains non-throwing. When both a raw and a framework value exist, removal drops the effective header entirely.",
+        "verification": {
+          "check": "Run test/internals/reply.test.js covering raw-only, layered and mixed-case headers, repeated removal, and post-send behavior.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "0cbbdfaa-a3cc-4a05-8fad-48f943d6cc6c",
+      "id": "sha256:129ba33d4c8ee74303c5915c880b55b991b93dc04e1f719261a8f9c53724cf63",
+      "createdAt": "2026-08-08T06:36:43Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "niche",
+      "repo": "fastify/fastify",
+      "license": "MIT",
+      "prNumber": 6892,
+      "sourceUrl": "https://github.com/fastify/fastify/pull/6892",
+      "commitSha": "27938ac777c15482a81881b29f86c82b025f7fae",
+      "tags": [
+        "fastify",
+        "decorators",
+        "dependencies",
+        "plugin-system"
+      ],
+      "fix": {
+        "title": "Fastify decorator dependencies reject built-in constructor-assigned properties",
+        "symptom": "fastify.decorateRequest('x', fn, ['body']) throws FST_ERR_DEC_MISSING_DEPENDENCY even though hasRequestDecorator('body') is true and decorating 'body' throws FST_ERR_DEC_ALREADY_PRESENT. Affects id, params, query, log, raw and body on Request, and raw, request, log on Reply.",
+        "context": "Node.js, Fastify decorate / decorateRequest / decorateReply with the dependencies argument.",
+        "rootCause": "Built-in properties assigned in the Request and Reply constructors are not on the prototype. A helper that detects them had been wired into the already-present guard and existence checks but not into the dependency check, which only looked at the instance, prototype and registered props.",
+        "resolution": "In the dependency check, treat a dependency as satisfied if either the generic existence check or the constructor-assigned instance-property check passes, and throw FST_ERR_DEC_MISSING_DEPENDENCY only when both fail. When adding a new notion of 'exists', update every call site that answers the same question.",
+        "verification": {
+          "check": "Run test/decorator-instance-properties.test.js for dependencies on constructor-assigned built-ins.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "4f696e65-210e-45c9-8254-9814242be12d",
+      "id": "sha256:b920600dded5b9354b68f8392d12b3b8c55b0acb6971187ca77f4e64b777b787",
+      "createdAt": "2026-12-04T09:42:15Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "niche",
+      "repo": "fastify/fastify",
+      "license": "MIT",
+      "prNumber": 6990,
+      "sourceUrl": "https://github.com/fastify/fastify/pull/6990",
+      "commitSha": "34402707b7743e11e58de0c05f03b455ae7cee41",
+      "tags": [
+        "fastify",
+        "serialization",
+        "cache-key",
+        "serializer-compiler",
+        "weakmap"
+      ],
+      "fix": {
+        "title": "Fastify compileSerializationSchema reuses the first serializer when httpStatus or contentType changes",
+        "symptom": "Calling reply.compileSerializationSchema with the same schema object but a different httpStatus or contentType returns the serializer built for the first call, so a custom serializer compiler produces output for the wrong status or content type.",
+        "context": "Node.js, Fastify reply.compileSerializationSchema with a custom serializer compiler that depends on httpStatus / contentType.",
+        "rootCause": "httpStatus and contentType were forwarded to the serializer compiler, but the compiled-function cache was keyed only on schema object identity.",
+        "resolution": "Include every input that affects the compiled result in the cache key. Hold a per-schema bounded FIFO cache (toad-cache FifoMap, 100 entries) keyed by the httpStatus and contentType pair under the schema WeakMap. The default compiler ignores both values, so it can still compile once and share the function across pairs. getSerializationFunction(schema), which has no metadata argument, keeps returning the oldest cached function; document that.",
+        "verification": {
+          "check": "Run test/internals/reply-serialize.test.js to verify each metadata pair gets its own serializer and repeated pairs hit the cache.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "98afd0ea-ba45-4e46-8a5f-b4103ad91d03",
+      "id": "sha256:d34834b058ca19a0146537f822de1e4548037304b2d134dac198a4cb8d140c8e",
+      "createdAt": "2026-08-23T17:10:31Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "niche",
+      "repo": "nodejs/undici",
+      "license": "MIT",
+      "prNumber": 5637,
+      "sourceUrl": "https://github.com/nodejs/undici/pull/5637",
+      "commitSha": "5033aa1962dfcacd08529546956d166a1da092c5",
+      "tags": [
+        "undici",
+        "proxy",
+        "no_proxy",
+        "fqdn",
+        "env-proxy"
+      ],
+      "fix": {
+        "title": "undici EnvHttpProxyAgent proxies FQDNs with a trailing dot despite no_proxy",
+        "symptom": "With no_proxy=example.com, requests to http://example.com./ or http://sub.example.com./ are still sent through the proxy. With no_proxy=example.com. the entry matches nothing, not even example.com. Typical with Kubernetes service names like svc.cluster.local.",
+        "context": "Node.js, undici EnvHttpProxyAgent with HTTP_PROXY / HTTPS_PROXY / NO_PROXY, fully qualified hostnames.",
+        "rootCause": "Hostnames were compared as raw strings and neither the request host nor the no_proxy entry normalised the trailing root-label dot (RFC 1034), so the two spellings of the same name never matched.",
+        "resolution": "Strip a single trailing dot from both the request hostname and each parsed no_proxy entry before matching, after removing the port and IPv6 brackets and lowercasing. Leave the degenerate host '.' alone, and use a cheap character check because this runs on every dispatch.",
+        "verification": {
+          "check": "Run test/env-http-proxy-agent.js; the no_proxy cases must bypass the proxy for dotted and undotted forms on both sides.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "d09c7ed3-4dd8-438c-832e-a60d0029ce02",
+      "id": "sha256:cadee7b22ab9163fa08b9259e9e82e2e802a0263244cdc747bf967b0f195571d",
+      "createdAt": "2026-08-14T23:54:13Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "common-ai-trap",
+      "repo": "nodejs/undici",
+      "license": "MIT",
+      "prNumber": 5673,
+      "sourceUrl": "https://github.com/nodejs/undici/pull/5673",
+      "commitSha": "f387057bd1e01b01c2a6b7bc0eab57e3a1dc76e2",
+      "tags": [
+        "undici",
+        "deduplication",
+        "abortsignal",
+        "hanging-promise",
+        "interceptors"
+      ],
+      "fix": {
+        "title": "undici deduplicate interceptor: aborted waiting request never settles",
+        "symptom": "With interceptors.deduplicate(), a request that joins an identical in-flight request hangs forever when aborted: the await never returns, Promise.all never completes, no error is raised. Happens both when the signal fires after joining and when an already-aborted signal is passed. The primary request completes normally.",
+        "context": "Node.js, undici interceptors.deduplicate(), concurrent identical requests with AbortSignal.",
+        "rootCause": "The synthetic controller handed to a waiting (joined) request only set aborted flags and marked the handler done. Nothing called that waiting handler's onResponseError, so the caller was never notified. An already-aborted signal aborted synchronously during onRequestStart and was then reported as successfully deduplicated.",
+        "resolution": "Make the synthetic controller's abort(reason) settle the waiting request: return early if already aborted, record state, drop buffered chunks and trailers, then call handler.onResponseError with the reason or a RequestAbortedError, inside try/catch so a throwing waiter cannot affect others. Have the internal error-waiting-handler path delegate to controller.abort(err) so each waiter is errored exactly once. General rule: when fanning one in-flight operation out to many waiters, per-waiter cancellation must reject that waiter's promise.",
+        "verification": {
+          "check": "Run test/interceptors/deduplicate.js, covering abort after joining and an already-aborted signal at join time.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "9b8c8d53-093c-42f1-8dd3-2861b8afc862",
+      "id": "sha256:397d524497951eb3e24b556f6e7d5e7309be819016a0cd8a5bfebf18e6ee9340",
+      "createdAt": "2026-08-14T23:53:33Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "common-ai-trap",
+      "repo": "nodejs/undici",
+      "license": "MIT",
+      "prNumber": 5675,
+      "sourceUrl": "https://github.com/nodejs/undici/pull/5675",
+      "commitSha": "f7df237f02d2da057881294533c3348c785d2af3",
+      "tags": [
+        "undici",
+        "retry",
+        "abortsignal",
+        "backoff",
+        "timeout"
+      ],
+      "fix": {
+        "title": "undici RetryAgent ignores abort() while waiting in retry backoff",
+        "symptom": "Calling abort() on a request that is waiting for a retry does not reject until the backoff timer elapses: 5s with minTimeout 5000, or minutes with a large Retry-After such as 120. The referenced timer also keeps the Node process alive even though the request is already cancelled.",
+        "context": "Node.js, undici RetryAgent / RetryHandler default retry policy with setTimeout backoff, AbortController or AbortSignal on the request.",
+        "rootCause": "The default retry policy parked its retry decision in an untracked setTimeout. A consumer abort reached only the controller of the connection that had already finished, which is a no-op, and nothing cancelled the pending timer or errored the downstream handler.",
+        "resolution": "Make the retry policy return its backoff timer and have the handler track it while a retry decision is pending. Route every consumer abort through the retry controller proxy back to the handler; on abort, clear the pending wait and immediately forward the abort reason downstream through onResponseError (use RequestAbortedError when no reason is given). Guard so a late callback from a custom retry function is ignored and the torn-down connection's late error is not forwarded twice. Track the pending decision at both retry call sites (status-code path and error path).",
+        "verification": {
+          "check": "Run test/retry-handler.js: abort fired during a pending backoff must reject promptly with the abort reason, exactly once.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "bf34574a-ee5b-49b2-8cf3-ac9e71f8f43c",
+      "id": "sha256:72841f204dab44154882a66663b00240b2d3c93f4e9047fbb19e4e9e4dc68eef",
+      "createdAt": "2026-08-31T10:05:22Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "niche",
+      "repo": "nodejs/undici",
+      "license": "MIT",
+      "prNumber": 5712,
+      "sourceUrl": "https://github.com/nodejs/undici/pull/5712",
+      "commitSha": "c32ea13dd2ae7fff048433e36ec5f3661a58cb5d",
+      "tags": [
+        "undici",
+        "http2",
+        "early-hints",
+        "informational-response",
+        "protocol-parity"
+      ],
+      "fix": {
+        "title": "undici HTTP/2 client silently drops 1xx responses, so onInfo never fires",
+        "symptom": "onInfo is never invoked for 102 Processing or 103 Early Hints when a request is negotiated over HTTP/2 via ALPN, although the same code works over HTTP/1.1. No error is raised; the informational responses just disappear.",
+        "context": "Node.js, undici client.request({ onInfo }) against an h2 server or CDN that sends 103 Early Hints.",
+        "rootCause": "The h2 request writer subscribed only to the stream 'response' event, which carries the final response. Node's http2 emits informational headers on the separate 'headers' event, which had no listener.",
+        "resolution": "Subscribe to the stream 'headers' event alongside 'response' and forward interim responses through the same onResponseStart path used by HTTP/1. Reuse the same guards as the final response handler (missing stream state, aborted or completed request), strip only the :status pseudo-header, and remove the listener in the stream listener teardown.",
+        "verification": {
+          "check": "Run test/http2-informational.js and confirm onInfo receives 1xx responses over h2.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "10c68d5a-f1df-4c4f-8b8d-d283b3220ae0",
+      "id": "sha256:7fc88dd5cb632e62e1a392185561c81d134558eedeede2d63a6fbea920152a5a",
+      "createdAt": "2025-11-18T06:23:25Z",
+      "stack": "TypeScript / Node",
+      "difficulty": "common-ai-trap",
+      "repo": "sindresorhus/p-queue",
+      "license": "MIT",
+      "prNumber": 235,
+      "sourceUrl": "https://github.com/sindresorhus/p-queue/pull/235",
+      "commitSha": "e9074f06fff500a13e0ef7c910ff4fc2fe65b01c",
+      "tags": [
+        "abortsignal",
+        "memory-leak",
+        "event-listener",
+        "p-queue",
+        "async-queue"
+      ],
+      "fix": {
+        "title": "p-queue leaks an abort listener per task when a long-lived AbortSignal is reused",
+        "symptom": "Memory grows steadily when many queued operations share one AbortController that is rarely or never aborted. Heap snapshots show abort event listeners and their closures accumulating on a single AbortSignal after tasks have already completed.",
+        "context": "Node.js / TypeScript, sindresorhus p-queue, queue.add(fn, { signal }) with one shared AbortSignal across many operations.",
+        "rootCause": "The helper that turned the signal into a rejecting promise called signal.addEventListener('abort', ..., { once: true }) for every task and never removed the listener. The once flag only removes it if abort actually fires, so listeners from successful tasks stayed attached for the lifetime of the signal.",
+        "resolution": "Keep a reference to each abort listener in the scope of the task runner (declare it before the try block) and remove it with signal.removeEventListener when the operation settles, whether it resolved, threw, or timed out. Do not rely on { once: true } for cleanup. Apply the same pattern to any Promise.race against an abort signal: every addEventListener needs a matching removal in finally.",
+        "verification": {
+          "check": "Run the p-queue regression tests in test/advanced.ts covering abort listener removal after operations complete.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "1f50e0b4-3ef0-4adc-826b-60a56e8b525e",
+      "id": "sha256:33b75ad9860485a41ae7cc50442d3518c8b513120ac7c42a61e90794cb7fede2",
+      "createdAt": "2026-12-03T16:17:23Z",
+      "stack": "React / Frontend",
+      "difficulty": "common-ai-trap",
+      "repo": "facebook/react",
+      "license": "MIT",
+      "prNumber": 38513,
+      "sourceUrl": "https://github.com/react/react/pull/38513",
+      "commitSha": "7b277e7c05e630b8ef6d5e36845cbd023330fadc",
+      "tags": [
+        "react",
+        "activity",
+        "transitions",
+        "flushsync",
+        "tearing"
+      ],
+      "fix": {
+        "title": "React Activity reveals with stale state, tearing against an already committed transition",
+        "symptom": "After startTransition updates state both outside and inside an Activity, hiding it with flushSync before the transition renders and revealing it later shows temporary tearing: the outer component displays the new value while the inner one still shows the old value until a later render.",
+        "context": "React reconciler, Activity / Offscreen hidden trees combined with transitions, flushSync, and updates in multiple lanes.",
+        "rootCause": "When a hidden Offscreen fiber was deferred, its childLanes was set to OffscreenLane only. A child's pending update in another lane was dropped from the parent path, so the transition render bailed out above the Activity, the lane never entered baseLanes, and the reveal rendered without it.",
+        "resolution": "When deferring a hidden tree, keep the children's pending lanes on the Offscreen fiber, excluding lanes already in baseLanes. Because childLanes on the current Offscreen fiber was reset, derive the lanes by merging lanes and childLanes across the current children. The later lane render then visits the Activity and adds itself to baseLanes.",
+        "verification": {
+          "check": "Run Activity-test.js, ActivitySuspense-test.js and ActivityLegacySuspense-test.js in packages/react-reconciler/src/__tests__.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "c18360a4-cdb3-462c-803d-00a3ec394787",
+      "id": "sha256:b32b8c8f8dcb47c2c1f02088d6e60dcba4139b795e9724de1c68545772f859f0",
+      "createdAt": "2026-12-03T16:17:24Z",
+      "stack": "React / Frontend",
+      "difficulty": "common-ai-trap",
+      "repo": "facebook/react",
+      "license": "MIT",
+      "prNumber": 38514,
+      "sourceUrl": "https://github.com/react/react/pull/38514",
+      "commitSha": "f0e50bd4d29b3f89c3d6df0493e89282116f2db1",
+      "tags": [
+        "react",
+        "suspense",
+        "fallback",
+        "retry",
+        "reconciler"
+      ],
+      "fix": {
+        "title": "React outer Suspense stays on its fallback after content resolves if a nested fallback suspended",
+        "symptom": "The outer Suspense fallback stays on screen even though the data for the inner content has arrived; it only updates once the inner fallback's data arrives too. The same stall happens with a hidden Activity as the outer boundary.",
+        "context": "React reconciler, nested Suspense where the inner fallback itself suspends during an update, or Activity wrapping such a boundary.",
+        "rootCause": "The inner boundary caught the content's wakeable, then its fallback suspended and the outer boundary captured. The inner boundary was unwound without committing, so it never attached a retry listener. Only a ping listener remained, and pings do nothing after the outer fallback has committed.",
+        "resolution": "When a Suspense boundary is unwound without capturing and has a retry queue, transfer its wakeables to the retry queue of the current Suspense handler (a Suspense boundary or hidden Offscreen fiber, which store queues differently), only when that handler is marked to capture. The commit then attaches retry listeners. In app code, avoid fallbacks that can themselves suspend on affected versions.",
+        "verification": {
+          "check": "Run ReactSuspense-test.internal.js, ActivitySuspense-test.js and ActivityLegacySuspense-test.js in packages/react-reconciler/src/__tests__.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "db1cc1e0-522c-4884-844c-a6d3f575c08c",
+      "id": "sha256:3504a65e00381d9affe41a0900b12e36e29461a99f5d8c32023b678a1e2caaab",
+      "createdAt": "2026-11-26T11:56:03Z",
+      "stack": "React / Frontend",
+      "difficulty": "common-ai-trap",
+      "repo": "TanStack/query",
+      "license": "MIT",
+      "prNumber": 12598,
+      "sourceUrl": "https://github.com/TanStack/query/pull/12598",
+      "commitSha": "bee5eb04c355f623b8b66986cf4eace737567249",
+      "tags": [
+        "tanstack-query",
+        "usequeries",
+        "error-boundary",
+        "combine",
+        "throwonerror"
+      ],
+      "fix": {
+        "title": "useQueries with combine never reaches the error boundary for a throwOnError query",
+        "symptom": "A query with throwOnError: true fails but the error boundary is not shown and the component does not re-render, when combine returns a structurally equal value after the failure, e.g. results.map(r => r.data) staying [undefined]. Without combine the boundary works.",
+        "context": "React or Preact, TanStack Query useQueries with combine and throwOnError.",
+        "rootCause": "QueriesObserver skips notifying listeners when the combined result is unchanged. The throwOnError check lives in the hook's render, so with no notification there is no render and the error is never thrown. Only suspense queries without data had an exception.",
+        "resolution": "In the skip-combine decision, also notify when any observer's result is an error, is not fetching, and its throwOnError setting would throw, so the component re-renders and throws. Do not change how often a throwOnError function is called, and keep suppressing notifications for queries without throwOnError.",
+        "verification": {
+          "check": "Run useQueries.test.tsx in react-query and preact-query and query-core queriesObserver.test.tsx.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "03378b31-f71f-46b1-83fe-833bfd3c4344",
+      "id": "sha256:b06e4c7a04b37f0a7ac673c45e1c2213a65dcd232179021c618efb79db6c69bc",
+      "createdAt": "2026-12-04T19:21:09Z",
+      "stack": "React / Frontend",
+      "difficulty": "common-ai-trap",
+      "repo": "TanStack/query",
+      "license": "MIT",
+      "prNumber": 12748,
+      "sourceUrl": "https://github.com/TanStack/query/pull/12748",
+      "commitSha": "95b60071053230edfb7c14f8218e62911cd728dd",
+      "tags": [
+        "tanstack-query",
+        "queuemicrotask",
+        "illegal-invocation",
+        "this-binding",
+        "testing"
+      ],
+      "fix": {
+        "title": "Illegal invocation TypeError from exporting a bare queueMicrotask reference",
+        "symptom": "Calling defaultScheduler as a property of a module namespace or object throws TypeError: Illegal invocation in browsers. Tests that spy on globalThis.queueMicrotask after import also never intercept the scheduled calls.",
+        "context": "Browser JavaScript / TypeScript, TanStack Query query-core notifyManager, any exported alias of a WebIDL global such as queueMicrotask, fetch or setTimeout.",
+        "rootCause": "The scheduler was exported as a direct reference to the WebIDL method. Invoking it with another object as receiver fails the brand check, and capturing the reference at module load bypasses later replacements of the global.",
+        "resolution": "Wrap the global in an arrow function: const defaultScheduler = (callback) => { queueMicrotask(callback) }. This calls it with the correct receiver and looks up the global at call time. Do the same for any stored or exported native browser function.",
+        "verification": {
+          "check": "Run packages/query-core/src/__tests__/notifyManager.test.tsx covering namespace invocation and post-import spies.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "d63aadd2-c0d1-4d65-889c-4e6f1ecc0e82",
+      "id": "sha256:69e9e7d1c925f92449a151e12a3666e1defce9f310969f359dc75718da794d54",
+      "createdAt": "2026-08-07T00:32:49Z",
+      "stack": "React / Frontend",
+      "difficulty": "common-ai-trap",
+      "repo": "vercel/swr",
+      "license": "MIT",
+      "prNumber": 4293,
+      "sourceUrl": "https://github.com/vercel/swr/pull/4293",
+      "commitSha": "ad7b276a2125a1faa39d43d5bd3c5d1208f8a5d9",
+      "tags": [
+        "swr",
+        "hydration",
+        "cachedata",
+        "rsc",
+        "stale-write"
+      ],
+      "fix": {
+        "title": "SWR cacheData is never hydrated for useSWR(key, null) without a fetcher",
+        "symptom": "Server-loaded cacheData is ignored by hooks that have no fetcher: useSWR(key, null) stays undefined on the client and nothing is written into the SWR cache.",
+        "context": "React Server Components, SWR request-scoped cacheData, fetcherless useSWR hooks, plain, promised or rejected values.",
+        "rootCause": "cacheData was consumed only inside revalidate, which a hook without a fetcher never enters. Tracking consumption by serialized key alone also could not tell a fresh request-scoped cacheData object from an already consumed one.",
+        "resolution": "After React commits, have fetcherless hooks resolve the matching cacheData and write data or error into the external cache without treating it as revalidation (no isLoading, callbacks or retries). Commit an async result only if the hook still owns the same key, no newer mutation has started, and the cache entry is still empty. Track consumption in a per-hook WeakMap from the cacheData object to a Set of keys so each request can supply new data and old objects can be garbage collected.",
+        "verification": {
+          "check": "Run test/use-swr-config.test.tsx and test/e2e/promise-scenarios.test.ts against the no-suspense preload page.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "6baeb8e0-f081-4210-818e-b217e27c9096",
+      "id": "sha256:564a62442c348f4156e9d756daea4b66c4d4adadce44a097d80b022d5f9122ec",
+      "createdAt": "2026-08-12T13:06:51Z",
+      "stack": "React / Frontend",
+      "difficulty": "common-ai-trap",
+      "repo": "vercel/swr",
+      "license": "MIT",
+      "prNumber": 4310,
+      "sourceUrl": "https://github.com/vercel/swr/pull/4310",
+      "commitSha": "9e8b1c9d520b44470bb3c5d6f6515da80a8b3e7a",
+      "tags": [
+        "swr",
+        "useswrsubscription",
+        "memory-leak",
+        "cleanup",
+        "ref-count"
+      ],
+      "fix": {
+        "title": "useSWRSubscription keeps dead entries after the last subscriber unmounts",
+        "symptom": "In long-lived apps that cycle through many subscription keys such as paginated feeds or rotating live channels, internal maps grow without bound: each unique key leaves a stale ref count and disposer behind after unmount.",
+        "context": "React, swr/subscription useSWRSubscription, ref-counted subscriptions deduplicated per cache.",
+        "rootCause": "The effect cleanup decremented the reference count and called dispose when it reached zero, but never deleted the key from the subscriptions and disposers maps.",
+        "resolution": "On teardown of the last subscriber, call the disposer and then delete the key from both the ref-count map and the disposer map, so internal state only holds keys with active subscribers. A later remount should create a fresh subscription. Check any hand-written ref-counted registry for the same missing delete.",
+        "verification": {
+          "check": "Run test/use-swr-subscription.test.tsx covering deduplication, disposal and a fresh remount.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "49d0c0de-4a86-418e-88fc-13c576cf716d",
+      "id": "sha256:0938a59e029eb7662b5a43c67b0a95ab8bf92a0c5d7ef66d44f85702439f0da9",
+      "createdAt": "2026-08-10T15:24:05Z",
+      "stack": "React / Frontend",
+      "difficulty": "common-ai-trap",
+      "repo": "vercel/swr",
+      "license": "MIT",
+      "prNumber": 4312,
+      "sourceUrl": "https://github.com/vercel/swr/pull/4312",
+      "commitSha": "a33fba7330d23899346f25a459f17fab3c44f81b",
+      "tags": [
+        "swr",
+        "suspense",
+        "revalidation",
+        "cachedata",
+        "rsc"
+      ],
+      "fix": {
+        "title": "SWR suspense hooks with cacheData never revalidate on remount",
+        "symptom": "With suspense: true and server-provided cacheData for a key, navigating away and back never refetches, even with revalidateIfStale: true. Data stays frozen at the server-loaded value across client-side remounts.",
+        "context": "React, SWR useSWR with suspense and request-scoped cacheData (RSC preload), SPA navigation.",
+        "rootCause": "The mount revalidation decision returned false for any suspense hook that had cacheData, regardless of whether that cacheData had already been consumed into the SWR cache.",
+        "resolution": "Suppress mount revalidation for cacheData only on the initial render where no cached data exists yet (suspense && hasCacheData && data is undefined). Once data is in the cache, fall through to the normal revalidateOnMount / revalidateIfStale policy. An explicit revalidateOnMount still wins on initial mount. Apply the same condition in both places that compute the revalidation decision.",
+        "verification": {
+          "check": "Run test/use-swr-config.test.tsx and test/e2e/promise-scenarios.test.ts, including unmount and remount of a suspense hook.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "c2712c22-f385-40cc-8910-6a9d0bc68fb4",
+      "id": "sha256:8e2ed04c7d0027d47158f22def21ce02fd268fbdc02c6a8bb40b0b2e7a0c3f88",
+      "createdAt": "2026-11-30T10:44:59Z",
+      "stack": "React / Frontend",
+      "difficulty": "niche",
+      "repo": "vitejs/vite",
+      "license": "MIT",
+      "prNumber": 24228,
+      "sourceUrl": "https://github.com/vitejs/vite/pull/24228",
+      "commitSha": "6761388d0d19d2389ad13470053f1915649b833f",
+      "tags": [
+        "vite",
+        "bun",
+        "builtin-modules",
+        "unresolved-import",
+        "externalize"
+      ],
+      "fix": {
+        "title": "Vite under Bun warns UNRESOLVED_IMPORT for the bare bun module in config",
+        "symptom": "Every vite and vite build run under Bun logs [UNRESOLVED_IMPORT] Could not resolve 'bun' in vite.config.ts and treats it as external, when the config or a module it imports imports from 'bun'.",
+        "context": "Vite config loader running on the Bun runtime.",
+        "rootCause": "Bun's builtinModules includes a bare bun entry. Only namespaced entries containing a colon were filtered out, so bun was classified as a Node builtin. The externalize-deps plugin then returned early and left it to the bundler, which does not know it.",
+        "resolution": "Exclude the bare bun entry from the Node builtin list and add it to the Node-like runtime builtins next to the bun: namespace pattern, so a bare bun import is externalized the same way as bun:* modules. Do not assume module.builtinModules is identical across runtimes.",
+        "verification": {
+          "check": "Run packages/vite/src/node/__tests__/utils.spec.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "60c9afbf-be2f-46aa-8cf4-5d241e804a46",
+      "id": "sha256:4f6493456abe5b4434bc3df87cba41bc64c0817f012d5b18278a9cf225a6343f",
+      "createdAt": "2026-11-30T12:05:55Z",
+      "stack": "React / Frontend",
+      "difficulty": "niche",
+      "repo": "vitejs/vite",
+      "license": "MIT",
+      "prNumber": 24229,
+      "sourceUrl": "https://github.com/vitejs/vite/pull/24229",
+      "commitSha": "10889fad8973de24900212c2c487de433aa66763",
+      "tags": [
+        "vite",
+        "mergeconfig",
+        "environment-api",
+        "config-merge"
+      ],
+      "fix": {
+        "title": "Vite mergeConfig overwrites environments.<name>.input and assetsInclude instead of merging",
+        "symptom": "When merging configs, per-environment input or assetsInclude values from one config silently replace those of the other, while the same options at top level are merged or concatenated.",
+        "context": "Vite Environment API, mergeConfig with environments.<name>.input or assetsInclude, plugins composing configs.",
+        "rootCause": "The recursive merge applied special handling for input and assetsInclude only when rootPath was empty. Inside environments.<name> the path was non-empty, so values fell through to the default overwrite branch.",
+        "resolution": "Treat each environment as its own config root during recursion: when descending from the environments key, reset rootPath to empty, otherwise extend the dotted path. This applies input merging and assetsInclude concatenation per environment while leaving deeper paths such as build.input unaffected.",
+        "verification": {
+          "check": "Run packages/vite/src/node/__tests__/config.spec.ts cases for environments.*.input and environments.*.assetsInclude.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "94ffc8f6-aec5-4499-8c1b-3be09060b1c2",
+      "id": "sha256:0098ece5978932f8f9ce1768b28337ade3f679fb461492a5432fbd9a674cc236",
+      "createdAt": "2026-11-30T10:54:12Z",
+      "stack": "React / Frontend",
+      "difficulty": "niche",
+      "repo": "vitejs/vite",
+      "license": "MIT",
+      "prNumber": 24234,
+      "sourceUrl": "https://github.com/vitejs/vite/pull/24234",
+      "commitSha": "fe22a738265a85ca063572b4159a4d4b7c2c125b",
+      "tags": [
+        "vite",
+        "wasm-simd",
+        "es-module-lexer",
+        "cpu-features",
+        "fallback"
+      ],
+      "fix": {
+        "title": "Vite fails on CPUs without WASM SIMD support after upgrading es-module-lexer",
+        "symptom": "Vite does not work on machines or architectures whose CPU lacks the instructions V8 needs for WebAssembly SIMD, for example x86-64 without SSE4.1, after the dependency started shipping SIMD wasm.",
+        "context": "Node.js, Vite with es-module-lexer v3, older or less common CPU architectures.",
+        "rootCause": "es-module-lexer v3 began using wasm SIMD instructions, and V8 has no scalar lowering fallback, so the wasm module cannot be used on unsupported hardware.",
+        "resolution": "Detect wasm SIMD support at runtime (wasm-feature-detect) and fall back to the pure JavaScript build of es-module-lexer when it is unavailable. Route all lexer imports through a single internal wrapper module so scanner, optimizer and plugins share the fallback, and include the added dependency license in the bundle.",
+        "verification": {
+          "check": "Run packages/vite/src/node/__tests__/plugins/import.spec.ts and importAnalysisBuild.spec.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "27832ed2-d51f-41cc-80c7-880ece3b1dcf",
+      "id": "sha256:7c92ac13239551a31109e04a3739188f2261e74f0748b2ac228b4fcce4b1ffc5",
+      "createdAt": "2026-12-03T02:03:52Z",
+      "stack": "React / Frontend",
+      "difficulty": "niche",
+      "repo": "vitejs/vite",
+      "license": "MIT",
+      "prNumber": 24287,
+      "sourceUrl": "https://github.com/vitejs/vite/pull/24287",
+      "commitSha": "c126c33a8bf9d7b7ad0adce2a37d8b434c6a76c3",
+      "tags": [
+        "vite",
+        "svelte",
+        "dependency-scanner",
+        "snippet",
+        "optimizer"
+      ],
+      "fix": {
+        "title": "Vite dependency scan fails on Svelte module scripts that export template snippets",
+        "symptom": "The dependency scanner errors on a .svelte file whose <script module> exports a name declared in the template with #snippet, reporting an export that has no declaration in the extracted script.",
+        "context": "Vite dependency optimizer scan (rolldown scanner), Svelte 4 context=\"module\" or Svelte 5 <script module> with {#snippet}.",
+        "rootCause": "The scanner extracted the script block verbatim. A module script may legally export snippets declared in markup, so the extracted JavaScript referenced bindings that did not exist in it.",
+        "resolution": "For a .svelte module script (both module and context=\"module\" forms) in a file containing #snippet, extract and crawl only the import statements instead of including the whole script body, so dependencies are still discovered without parsing undeclared exports.",
+        "verification": {
+          "check": "Run packages/vite/src/node/__tests__/scan.spec.ts with the scan-svelte-snippet fixture.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "f1e485a9-3a38-43ec-87b9-e32ad3927b95",
+      "id": "sha256:8e2eb15e24bd7758a9792732a77e6fa1bda0738fd615ba246c9d43f901b38a96",
+      "createdAt": "2026-05-13T05:55:52Z",
+      "stack": "Postgres / DB",
+      "difficulty": "niche",
+      "repo": "brianc/node-postgres",
+      "license": "MIT",
+      "prNumber": 3669,
+      "sourceUrl": "https://github.com/brianc/node-postgres/pull/3669",
+      "commitSha": "0ac3eddef6481f4e4f9359c65d3c0cfd7d2124e1",
+      "tags": [
+        "node-postgres",
+        "scram-sha-256",
+        "saslprep",
+        "unicode",
+        "authentication"
+      ],
+      "fix": {
+        "title": "node-postgres SCRAM auth fails with 28P01 for passwords that change under NFKC",
+        "symptom": "A password containing certain Unicode characters works with psql and libpq but pg fails authentication with error 28P01 password authentication failed under scram-sha-256.",
+        "context": "Node.js, pg (node-postgres) against PostgreSQL with password_encryption = scram-sha-256 and non-ASCII passwords.",
+        "rootCause": "The client fed the raw password into PBKDF2. The server and libpq apply SASLprep (RFC 4013) before computing the verifier, so any password whose normalized form differs produced a different proof.",
+        "resolution": "Normalize the password before key derivation: map non-ASCII spaces (RFC 3454 table C.1.2) to U+0020, remove characters mapped to nothing (table B.1), then apply String.prototype.normalize('NFKC'). Skip the prohibition and bidi checks, matching PostgreSQL's lenient behavior so existing roles keep working. Any custom SCRAM client needs the same step.",
+        "verification": {
+          "check": "Run packages/pg/test/unit/client/sasl-scram-tests.js and the integration sasl-scram-tests.js with a Unicode password role.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "7d78d790-5014-48d7-8d16-44abf750cd36",
+      "id": "sha256:4e9d41e5b95830b5398d00cada72798ecb58bffe6c39bd96407dca667c085e33",
+      "createdAt": "2026-08-12T02:33:30Z",
+      "stack": "Postgres / DB",
+      "difficulty": "niche",
+      "repo": "brianc/node-postgres",
+      "license": "MIT",
+      "prNumber": 3742,
+      "sourceUrl": "https://github.com/brianc/node-postgres/pull/3742",
+      "commitSha": "7bee4db0dbecfc26ae0daf888d34912e8c8c982e",
+      "tags": [
+        "node-postgres",
+        "pg-native",
+        "pipeline",
+        "rowmode",
+        "drizzle"
+      ],
+      "fix": {
+        "title": "pg-native pipeline mode returns object rows for rowMode array queries",
+        "symptom": "With the native client and pipeline: true, a query using rowMode: 'array' returns object rows. ORMs relying on array rows then produce undefined fields or throw TypeError: object is not iterable.",
+        "context": "Node.js, pg native bindings (pg-native) with pipelining; downstream ORMs such as Drizzle.",
+        "rootCause": "The non-pipeline native path applied the per-query array mode before reading results, but pipeline entries dropped it, so results were built with the client-level default.",
+        "resolution": "Carry the array mode on each pipeline entry and pass it to the result builder for the query at the current index, defaulting to the client setting. Test a mixed batch of array and object mode queries so the mode cannot leak between them.",
+        "verification": {
+          "check": "Run packages/pg/test/integration/client/pipelining-tests.js in native and JavaScript modes.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "542e6208-11a8-42ec-8a3f-ed48450b0561",
+      "id": "sha256:6b08a4453f7a6c571456376d04b77afe636e13536f2d590fedd3dbfc34a052aa",
+      "createdAt": "2026-09-11T13:06:54Z",
+      "stack": "Postgres / DB",
+      "difficulty": "common-ai-trap",
+      "repo": "brianc/node-postgres",
+      "license": "MIT",
+      "prNumber": 3772,
+      "sourceUrl": "https://github.com/brianc/node-postgres/pull/3772",
+      "commitSha": "9683053c1eac7f4a1f8910df0d7abdb5f0cb25a7",
+      "tags": [
+        "node-postgres",
+        "connection-errors",
+        "econnreset",
+        "pipeline",
+        "error-swallowing"
+      ],
+      "fix": {
+        "title": "node-postgres swallows ECONNRESET after the first parameterized query because sync() marked the connection ending",
+        "symptom": "After any extended-protocol query, socket errors such as ECONNRESET or EPIPE are silently dropped for the rest of the connection's life. With pipeline: true behind a pooler or proxy teardown, an in-flight query promise can stay unsettled forever.",
+        "context": "Node.js, pg (node-postgres) extended query protocol, pipeline mode, serverless or transaction-mode poolers.",
+        "rootCause": "Connection.sync() set the _ending flag, which exists to ignore socket errors during disconnect, and nothing reset it. Sync is the protocol barrier after Parse/Bind/Execute, not a disconnect.",
+        "resolution": "Stop setting the ending flag in sync(); set it only on real shutdown paths (end / Terminate and connect-timeout teardown). Audit any 'closing' flag that suppresses errors so that only code that truly closes the connection sets it.",
+        "verification": {
+          "check": "Run packages/pg/test/unit/connection/error-tests.js and integration/gh-issues/3772-tests.js: ECONNRESET after Sync must still emit error.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "92e3cda6-42ed-4d71-8bb1-9bb6f8d107bb",
+      "id": "sha256:66507df89e52d2e8fa01b15418ef09a15e6dcc8e91f8d61f54227bbb0cd507c5",
+      "createdAt": "2026-09-19T21:14:13Z",
+      "stack": "Postgres / DB",
+      "difficulty": "niche",
+      "repo": "brianc/node-postgres",
+      "license": "MIT",
+      "prNumber": 3781,
+      "sourceUrl": "https://github.com/brianc/node-postgres/pull/3781",
+      "commitSha": "2759b2ccf70535d425688dca8a6aec79de49c1ea",
+      "tags": [
+        "node-postgres",
+        "prepared-statements",
+        "named-query",
+        "truthiness"
+      ],
+      "fix": {
+        "title": "node-postgres reports prepared statement already exists for a named query with empty text",
+        "symptom": "client.query({ text: '', name: 'empty' }) works once and every later run fails with prepared statement \"empty\" already exists.",
+        "context": "Node.js, pg named prepared statements, both JavaScript and native clients.",
+        "rootCause": "The client cached the statement name with its text, an empty string, and then tested that cached value for truthiness to decide whether it had been parsed. The falsy empty string looked unparsed, so Parse was sent again.",
+        "resolution": "Check the parsed-statement caches by presence (value !== undefined) rather than truthiness, in both the JavaScript query and native query implementations. Apply the same rule to any cache whose valid values include an empty string, zero or false.",
+        "verification": {
+          "check": "Run packages/pg/test/integration/client/empty-query-tests.js, executing a named empty statement twice.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "6b49974b-cf2e-40d5-89ad-fbd12c5b234b",
+      "id": "sha256:0da7f59135958eb95672bea0ebda2cd25272087ca8bc35ac62bac01947accbd1",
+      "createdAt": "2026-11-04T14:30:53Z",
+      "stack": "Postgres / DB",
+      "difficulty": "niche",
+      "repo": "drizzle-team/drizzle-orm",
+      "license": "Apache-2.0",
+      "prNumber": 6629,
+      "sourceUrl": "https://github.com/drizzle-team/drizzle-orm/pull/6629",
+      "commitSha": "561f0ee5ef30e55cf68eae33b3cc47ecbed0e193",
+      "tags": [
+        "drizzle-orm",
+        "postgres",
+        "timestamp",
+        "timestamptz",
+        "date-parsing"
+      ],
+      "fix": {
+        "title": "Drizzle postgres decoder returns wrong instants or Invalid Date for edge temporal values",
+        "symptom": "Decoded dates are wrong: February 29 of 1 BC becomes March 1, values near the end of the Date range become Invalid Date in positive UTC offset sessions, binary timestamps outside 1714-2285 are off by 1-2 ms, and JSON leaves with 5+ digit years or a BC suffix decode wrong.",
+        "context": "TypeScript, drizzle-orm postgres driver decoding date, timestamp and timestamptz in text, binary, array and JSON forms.",
+        "rootCause": "Several separate decoding paths parsed temporal values differently and mishandled years outside the common range, offsets near Date limits, and floating point precision for large binary microsecond values.",
+        "resolution": "Route every path (text and binary scalars, array elements, JSON shape leaves, JIT and interpreted mappers) through one shared temporal parser that handles BC years, wide years, second-level offsets and infinity, treats naive date-times as UTC, and converts binary timestamps without precision loss. Keep all variants bit-identical and test them against each other.",
+        "verification": {
+          "check": "Run postgres/test/unit/temporal.test.ts and postgres/test/integration/query/temporal-edge.test.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "5563b631-97d9-48fb-86d0-8102a049dd49",
+      "id": "sha256:1d8f006d29a5f65eb5fd3aadb59cd08d12c74f7c83b57a71f31f29811798afad",
+      "createdAt": "2026-11-29T13:53:52Z",
+      "stack": "Postgres / DB",
+      "difficulty": "common-ai-trap",
+      "repo": "porsager/postgres",
+      "license": "Unlicense",
+      "prNumber": 1352,
+      "sourceUrl": "https://github.com/porsager/postgres/pull/1352",
+      "commitSha": "f0c4038be1135f05692af5133287c103aefddcfc",
+      "tags": [
+        "postgres-js",
+        "connection-pool",
+        "type-loading",
+        "57p01",
+        "retry"
+      ],
+      "fix": {
+        "title": "postgres.js reads custom-type arrays as raw strings after the type load connection is terminated",
+        "symptom": "For the rest of the pool's life, arrays of enum or other custom types come back as raw text like {ok,sad} instead of arrays, after the backend running the initial type query was terminated with FATAL 57P01.",
+        "context": "Node.js, porsager postgres connection pool with custom types; failovers, pg_terminate_backend, server shutdown.",
+        "rootCause": "The pool treated every PostgresError from the type query as the server's final answer and marked types as loaded. A shutdown or connection exception is also a PostgresError although it means the query never got an answer.",
+        "resolution": "Classify errors by SQLSTATE: connection exceptions (class 08) and shutdown codes (57P..) count as a failed attempt and go through the existing retry with backoff and connect_timeout. Other server errors, including 57014, still mean continue without types. Never cache a transient failure as a completed initialization.",
+        "verification": {
+          "check": "Run tests/connection.js with the proxy case that answers the first pg_type query with FATAL 57P01.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "620633c4-4d40-4e54-8d57-f7dee3baa296",
+      "id": "sha256:c4a5645497ec01749ceab506535e454c713ad9049ab1140d20d84f27286f7352",
+      "createdAt": "2026-11-29T13:55:04Z",
+      "stack": "Postgres / DB",
+      "difficulty": "common-ai-trap",
+      "repo": "porsager/postgres",
+      "license": "Unlicense",
+      "prNumber": 1353,
+      "sourceUrl": "https://github.com/porsager/postgres/pull/1353",
+      "commitSha": "e0b6ba1fcb5667f70722bf42c384f2d6cdcecd62",
+      "tags": [
+        "postgres-js",
+        "error-swallowing",
+        "cloudflare-workers",
+        "socket-close",
+        "promise-race"
+      ],
+      "fix": {
+        "title": "postgres.js replaces the real startup error with CONNECTION_CLOSED",
+        "symptom": "Authentication or protocol errors during connection startup, for example CHANNEL_BINDING_REQUIRED or PROTOCOL_ERROR, surface only as a generic CONNECTION_CLOSED, hiding the actual cause. Seen with Cloudflare Workers sockets.",
+        "context": "JavaScript, porsager postgres on Cloudflare Workers or any socket whose destroy() emits close synchronously.",
+        "rootCause": "The startup code called reject(error) and then socket.destroy(). The rejection propagated asynchronously, but this socket emitted close synchronously inside destroy(), so the close handler settled the connection attempt first with a generic error.",
+        "resolution": "Only reject with the original error in the startup handlers and let the outer attempt destroy the socket after it has marked itself settled. In general, record the primary error and set the settled flag before invoking teardown that can synchronously re-enter your event handlers.",
+        "verification": {
+          "check": "Run tests/unit/errors.js, which uses a socket whose destroy() emits close synchronously.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "25521ccd-0d66-442d-8569-7acb6925633a",
+      "id": "sha256:8202bc850b359836dc0f609bb8b8d7bbe174ab4b3e8620dafdc91f64ebac89ef",
+      "createdAt": "2026-11-29T13:57:40Z",
+      "stack": "Postgres / DB",
+      "difficulty": "niche",
+      "repo": "porsager/postgres",
+      "license": "Unlicense",
+      "prNumber": 1357,
+      "sourceUrl": "https://github.com/porsager/postgres/pull/1357",
+      "commitSha": "aee7c1b46ae54132d56f1abccf6fc071da3f98fb",
+      "tags": [
+        "postgres-js",
+        "deno",
+        "tls",
+        "backpressure",
+        "supabase"
+      ],
+      "fix": {
+        "title": "postgres.js over TLS on Deno corrupts multi-read results, hangs or exhausts memory",
+        "symptom": "On Deno such as Supabase Edge Functions, results larger than one socket read fail with PROTOCOL_ERROR like invalid length, hang forever, or exceed the worker memory limit because a misread message length is allocated as a buffer. Version 3.4.9 worked, 4.x did not.",
+        "context": "Deno 2.1 node:tls compatibility layer, porsager postgres 4.x.",
+        "rootCause": "The startup code paused the socket while handing it to the connection and resumed it later. Deno 2.1's node:tls corrupts data read after a pause and resume because two read loops end up sharing one buffer.",
+        "resolution": "Do not pause the socket during the startup handover. Keep reading, buffer copies of any chunks that arrive before the connection takes ownership, and expose them concatenated with the leftover bytes when the new owner reads them. Note that stream and cursor backpressure still pause and resume on that runtime.",
+        "verification": {
+          "check": "Run tests/startup.js, which asserts the socket is not paused and post-ReadyForQuery bytes are preserved.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "63e9f9ad-4b94-4298-8b18-57c8535af49a",
+      "id": "sha256:8590a74bb219ee2417a9dd5eedba59c2add1010f2bb6d01278cc85845cded0d1",
+      "createdAt": "2026-12-03T18:48:52Z",
+      "stack": "Postgres / DB",
+      "difficulty": "common-ai-trap",
+      "repo": "porsager/postgres",
+      "license": "Unlicense",
+      "prNumber": 1379,
+      "sourceUrl": "https://github.com/porsager/postgres/pull/1379",
+      "commitSha": "973cc08b6f4343765ea02d12b675a20b8b53a969",
+      "tags": [
+        "postgres-js",
+        "query-cancellation",
+        "race-condition",
+        "abortsignal",
+        "57014"
+      ],
+      "fix": {
+        "title": "postgres.js late cancel request aborts the next unrelated query with 57014",
+        "symptom": "A later query on the same connection fails with error 57014 query canceled although nothing cancelled it. Happens after .cancel(), signal(AbortSignal.timeout()), query_timeout or a cancelled sql.batch() when the original query finishes while the cancel request is still in flight.",
+        "context": "Node.js, porsager postgres, PostgreSQL out-of-band cancel requests, especially with network latency or proxies.",
+        "rootCause": "A PostgreSQL cancel request targets a backend process, not a statement. The client sent the next query on that connection before the cancel connection had finished, so the late cancel hit the new statement.",
+        "resolution": "While a cancel request is open, write nothing more on that connection: queue its queries and let the pool route others elsewhere. Resume only when the server closes the cancel connection, which it does after signalling the backend. If a written cancel is not closed within cancel_timeout, destroy the connection instead of reusing it; if the request was never sent, free the connection immediately. Apply this to all cancel paths.",
+        "verification": {
+          "check": "Run tests/unit/cancel.js and tests/connection.js with a delayed cancel request.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "6211c0ea-5b08-4329-8f23-4d9dcacd5242",
+      "id": "sha256:9371b72b8a1d4fec794b5a59ce547bd2753e9e3b94898ebfcd7820d289bbe394",
+      "createdAt": "2026-12-01T07:59:05Z",
+      "stack": "Postgres / DB",
+      "difficulty": "common-ai-trap",
+      "repo": "prisma/prisma",
+      "license": "Apache-2.0",
+      "prNumber": 31199,
+      "sourceUrl": "https://github.com/prisma/orm/pull/31199",
+      "commitSha": "f97ba2c1f12b947dfdee47cf820b317528aacdd3",
+      "tags": [
+        "prisma",
+        "adapter-pg",
+        "shadow-database",
+        "connection-string",
+        "config-precedence"
+      ],
+      "fix": {
+        "title": "pg Pool ignores database override when connectionString is set, so Prisma shadow DB hits main database",
+        "symptom": "A temporary shadow database is created and dropped but never used, and migration work runs against the main database. Spreading { ...config, database } into new pg.Pool has no effect when config came from a connection string.",
+        "context": "Node.js, Prisma adapter-pg connectToShadowDb, node-postgres PoolConfig with connectionString.",
+        "rootCause": "node-postgres merges the parsed connectionString over the other config fields, so the database name in the URL wins over an explicit database property.",
+        "resolution": "Add a helper that targets another database by rewriting the connection string itself and also setting database; handle the no-connection-string case and the socket-path form, and fail clearly if the string is not a valid URL. Verify by inspecting new pg.Client(config).connectionParameters.database rather than the config object you built.",
+        "verification": {
+          "check": "Run packages/adapter-pg/src/__tests__/pg.test.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "add2ee5f-6a30-465b-8d4f-c98286528959",
+      "id": "sha256:ce3d357bf98427b82d0925432d7ecc49b1935841658cd175343ccbc0029f30a8",
+      "createdAt": "2026-12-01T07:20:03Z",
+      "stack": "Postgres / DB",
+      "difficulty": "niche",
+      "repo": "prisma/prisma",
+      "license": "Apache-2.0",
+      "prNumber": 31230,
+      "sourceUrl": "https://github.com/prisma/orm/pull/31230",
+      "commitSha": "dfe31199abab934370823059214272fb7fa4a361",
+      "tags": [
+        "prisma",
+        "libsql",
+        "turso",
+        "constraint-violation",
+        "error-mapping"
+      ],
+      "fix": {
+        "title": "Prisma reports P2039 instead of P2002 for constraint violations on remote libSQL",
+        "symptom": "On Turso or other remote libSQL over HTTP or WebSocket, unique, not-null and foreign key violations surface as a generic database error P2039, so catch blocks for P2002, P2011 or P2003 never match. Local connections behave correctly.",
+        "context": "TypeScript, Prisma adapter-libsql, remote libSQL server errors.",
+        "rootCause": "Remote errors carry only the primary code SQLITE_CONSTRAINT with no numeric rawCode. The adapter mapped on the extended code and fell back to generic code 1.",
+        "resolution": "When rawCode is missing and the code is SQLITE_CONSTRAINT, recover the extended code from the SQLite message after stripping remote prefixes: UNIQUE (2067), PRIMARY KEY (1555), NOT NULL (1299), FOREIGN KEY (787) constraint failed. Then apply the existing mapping and keep the original message. Test error handling against remote drivers, not only local ones.",
+        "verification": {
+          "check": "Run packages/adapter-libsql/src/errors.test.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "d6b5e9be-6cc9-4f02-80e6-bba46aa7a308",
+      "id": "sha256:2c888a19ee47d48562f893388a0f05affa72053dbd84a8cec2707a86094868ed",
+      "createdAt": "2026-12-01T07:20:12Z",
+      "stack": "Postgres / DB",
+      "difficulty": "niche",
+      "repo": "prisma/prisma",
+      "license": "Apache-2.0",
+      "prNumber": 31239,
+      "sourceUrl": "https://github.com/prisma/orm/pull/31239",
+      "commitSha": "a3204d6c89e85c7dcc1d834b92197ea8e5f845e2",
+      "tags": [
+        "prisma",
+        "driver-adapters",
+        "transaction",
+        "batchrequestidx",
+        "error-metadata"
+      ],
+      "fix": {
+        "title": "Prisma driver adapters leave batchRequestIdx undefined for failed queries in $transaction arrays",
+        "symptom": "When a query in prisma.$transaction([...]) fails on a driver adapter, error.batchRequestIdx is undefined, so the caller cannot tell which operation failed.",
+        "context": "TypeScript, Prisma Client with driver adapters, array-style batch transactions.",
+        "rootCause": "The local executor path in the client engine's batch request did not attach the failed query's position to interpreter errors, unlike the remote executor path.",
+        "resolution": "After the batch transaction commits or rolls back, convert each user-facing interpreter error into a known request error carrying that query's batch index, with meta resolved against that query's model (move meta resolution to a shared utility). Queries rejected afterwards share the failing query's index; for compacted findUniqueOrThrow each missing record gets its own position. Single-element transactions still have no index.",
+        "verification": {
+          "check": "Run packages/client/tests/functional/issues/14373-batch-tx-error/tests.ts with a SQLite driver adapter.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "4b37261e-365b-4149-8c18-c2a563a278f6",
+      "id": "sha256:18b67c6e804bc630bcf7fa398c282cf397dfdf1fe1e53a4079acf1f8ed7770ed",
+      "createdAt": "2026-12-04T09:37:14Z",
+      "stack": "Postgres / DB",
+      "difficulty": "common-ai-trap",
+      "repo": "redis/ioredis",
+      "license": "MIT",
+      "prNumber": 2239,
+      "sourceUrl": "https://github.com/redis/ioredis/pull/2239",
+      "commitSha": "c11f3c7589c3c0af6cae2abd035a581c67c42aec",
+      "tags": [
+        "ioredis",
+        "redis-cluster",
+        "commandtimeout",
+        "offline-queue",
+        "hanging-promise"
+      ],
+      "fix": {
+        "title": "ioredis Cluster commandTimeout does not apply while commands wait in the offline queue",
+        "symptom": "With redis cluster unreachable or reconnecting, commands stay pending far beyond commandTimeout and can pile up indefinitely, while a standalone client with the same setting rejects with Command timed out.",
+        "context": "Node.js, ioredis Cluster with redisOptions.commandTimeout during startup, reconnect or network partition.",
+        "rootCause": "While the cluster was not ready, sendCommand put commands in the cluster offline queue without arming any timer. The timeout started only once a command reached an individual node.",
+        "resolution": "Enable the new Cluster option commandTimeoutIncludesOfflineQueue (default false) together with commandTimeout. It arms the timer when a single command enters the cluster offline queue, carries the same deadline to the node, and skips timed-out commands on replay so they never execute later. Pipelines, multi, auto pipelining and subscribe or unsubscribe commands are excluded, so bound those separately if needed.",
+        "verification": {
+          "check": "Run test/functional/cluster/connect.ts (cluster:connect commandTimeout cases) and test/unit/clusters/index.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "97a61ac3-038f-4a4f-8da3-f359174200ec",
+      "id": "sha256:8de7b321c9d5eb5ad65fe91272e74a847c025bf686e683e1961cee23cfca9f6c",
+      "createdAt": "2026-11-23T13:50:47Z",
+      "stack": "Postgres / DB",
+      "difficulty": "niche",
+      "repo": "redis/ioredis",
+      "license": "MIT",
+      "prNumber": 2300,
+      "sourceUrl": "https://github.com/redis/ioredis/pull/2300",
+      "commitSha": "77f88eeb4926cfd0093beb8545be527123859d41",
+      "tags": [
+        "ioredis",
+        "resp-parser",
+        "protocol-desync",
+        "crlf",
+        "chunked-stream"
+      ],
+      "fix": {
+        "title": "ioredis decoder accepts unterminated bulk strings and returns junk to the next command",
+        "symptom": "A truncated or malformed Redis reply makes later commands resolve with garbage such as \"$\" instead of rejecting, so wrong data reaches the application without any catchable error.",
+        "context": "Node.js, ioredis RESP decoder, faulty server or proxy sending bad length-prefixed replies.",
+        "rootCause": "After reading a blob string the decoder skipped the next two bytes without checking they were CRLF, so a bad frame desynchronized the stream and leftover bytes were decoded as the next reply.",
+        "resolution": "Validate that blob, verbatim and blob error strings end with \\r\\n, including when the terminator is split across socket chunks (resumable state), with a fast path when both bytes are present. On mismatch throw a protocol error so existing fatal handling rejects pending commands and reconnects.",
+        "verification": {
+          "check": "Run test/unit/resp/decoder.ts (all two-chunk splits) and test/functional/fatal_error.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "987ee25e-365c-416d-8f38-cfa85c6d28b5",
+      "id": "sha256:c9c353ceb78d1362d5569583bf85635deb0c115ecdcd7427da7e48582273cdac",
+      "createdAt": "2026-12-04T08:53:28Z",
+      "stack": "Postgres / DB",
+      "difficulty": "common-ai-trap",
+      "repo": "redis/ioredis",
+      "license": "MIT",
+      "prNumber": 2323,
+      "sourceUrl": "https://github.com/redis/ioredis/pull/2323",
+      "commitSha": "5b4aec52ee7199683d6baabbee6433df7b02a157",
+      "tags": [
+        "ioredis",
+        "redis-cluster",
+        "race-condition",
+        "drain-event",
+        "reconnect"
+      ],
+      "fix": {
+        "title": "ioredis Cluster reconnect aborts when a previously removed node emits a late end event",
+        "symptom": "cluster.connect() after disconnect() rejects with Connection is aborted and the cluster is left in end state. Seen with BullMQ against a multi-node cluster behind a DNS endpoint over TLS when some old sockets close slowly.",
+        "context": "Node.js, ioredis Cluster, disconnect followed by connect while old half-open sockets are still closing.",
+        "rootCause": "Pool reset removed nodes from the map synchronously, but each node's end listener later emitted drain whenever the map was empty. A slow removed node fired a second drain while connect() was still resolving startup nodes, flipping the cluster to close.",
+        "resolution": "Make drain emit once per transition from non-empty to empty: keep a drained flag, clear it whenever a node is added, and have late end events from already removed nodes unable to emit drain again. Listeners from a previous connection generation must not mutate the state of the next one.",
+        "verification": {
+          "check": "Run test/functional/cluster/lateNodeEnd.ts and test/unit/clusters/ConnectionPool.ts.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "66150fc3-cd3c-447a-81e5-22e3fcb81945",
+      "id": "sha256:1a823a420d91407efea54191866d68a69bf53d76b5e3049eb603127863acb549",
+      "createdAt": "2026-12-04T13:23:16Z",
+      "stack": "Postgres / DB",
+      "difficulty": "niche",
+      "repo": "redis/ioredis",
+      "license": "MIT",
+      "prNumber": 2331,
+      "sourceUrl": "https://github.com/redis/ioredis/pull/2331",
+      "commitSha": "19ecd48f400af04d8bc78cfab304a2160edc4670",
+      "tags": [
+        "ioredis",
+        "monitor",
+        "resp",
+        "microtask",
+        "race-condition"
+      ],
+      "fix": {
+        "title": "ioredis monitor() fails with Command queue state error when data arrives in the same chunk as OK",
+        "symptom": "On a busy Redis server redis.monitor() rejects with Command queue state error. If you can reproduce this, please report it, and the remaining MONITOR lines are thrown as uncaught exceptions.",
+        "context": "Node.js, ioredis monitor mode against a Redis server with concurrent traffic.",
+        "rootCause": "The connection switched to monitoring only in the then() of the MONITOR command, which runs after a microtask. The decoder processes a whole socket chunk synchronously, so lines following +OK were still handled in ready state and treated as replies to an empty command queue.",
+        "resolution": "When the data handler resolves the MONITOR command on a monitor-mode connection, set status to monitoring synchronously before the decoder delivers the next reply, while keeping the existing promise continuation that emits the monitoring event. Protocol state transitions that affect how subsequent frames are parsed must not wait for a promise callback.",
+        "verification": {
+          "check": "Run test/unit/DataHandler.ts with a single write containing +OK followed by MONITOR lines.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "336750de-3cb3-4468-80a8-5bdfd75dd391",
+      "id": "sha256:6f0af00ef6952a6377fc8e92df30d1c6bdc28e5e1f3991fff9d3fac48ca5b7a8",
+      "createdAt": "2024-01-10T10:08:43Z",
+      "stack": "Python / Backend",
+      "difficulty": "niche",
+      "repo": "encode/httpx",
+      "license": "BSD-3-Clause",
+      "prNumber": 3045,
+      "sourceUrl": "https://github.com/encode/httpx/pull/3045",
+      "commitSha": "99cba6ac642b12f0331d069ae324402c54c4c600",
+      "tags": [
+        "httpx",
+        "digest-auth",
+        "rfc2069",
+        "authentication",
+        "hashing"
+      ],
+      "fix": {
+        "title": "httpx digest authentication fails against RFC 2069 servers without qop",
+        "symptom": "Digest auth is rejected with 401 by legacy servers whose challenge omits qop, even with correct credentials.",
+        "context": "Python, httpx DigestAuth with an RFC 2069 style challenge.",
+        "rootCause": "For the no-qop branch the data list already began with HA1, and the final response hashed HA1 joined with that digest data again, including HA1 twice in a malformed construction.",
+        "resolution": "Build the full colon-joined list per mode and hash it once: without qop use HA1, nonce, HA2; with qop use HA1, nonce, nc, cnonce, qop, HA2; the response is the digest of exactly that joined list, with no second HA1 prefix.",
+        "verification": {
+          "check": "Run tests/test_auth.py including the RFC 2069 mode case.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "3a1df4df-7cdc-4ebf-8ca8-e060eb110174",
+      "id": "sha256:15f7fad10b2a451d80edfadb7afd0a4e6831d29975b0374cb886f3c294884da8",
+      "createdAt": "2024-02-26T16:36:58Z",
+      "stack": "Python / Backend",
+      "difficulty": "common-ai-trap",
+      "repo": "encode/httpx",
+      "license": "BSD-3-Clause",
+      "prNumber": 3116,
+      "sourceUrl": "https://github.com/encode/httpx/pull/3116",
+      "commitSha": "6d852d319acd5d97caf14037dff15ede04b37542",
+      "tags": [
+        "httpx",
+        "timeout",
+        "client-send",
+        "async-client",
+        "hanging-request"
+      ],
+      "fix": {
+        "title": "httpx client.send with a manually built Request ignores the client timeout",
+        "symptom": "Requests created with httpx.Request() and passed to client.send() do not use the Client or AsyncClient timeout settings, unlike requests from client.build_request(), so they can wait far longer than configured.",
+        "context": "Python, httpx Client.send and AsyncClient.send with hand-constructed Request objects.",
+        "rootCause": "The timeout is carried in request.extensions and was populated only by build_request. send() never filled it in for externally constructed requests.",
+        "resolution": "In both sync and async send(), if request.extensions has no timeout, populate it from the client's timeout before auth and dispatch, without overriding an explicit per-request value. On older versions use client.build_request().",
+        "verification": {
+          "check": "Run tests/test_timeouts.py.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "c0977d5e-de02-4897-88e6-e6cd7c06f955",
+      "id": "sha256:2e27ae17ca89af5f3ff88634ed076068138988c0c085cc03680ca7371b1238c3",
+      "createdAt": "2026-11-15T09:14:11Z",
+      "stack": "Python / Backend",
+      "difficulty": "niche",
+      "repo": "fastapi/fastapi",
+      "license": "MIT",
+      "prNumber": 14490,
+      "sourceUrl": "https://github.com/fastapi/fastapi/pull/14490",
+      "commitSha": "a1a05b75d3e60f6ced5f3bb067232ebc6b47e201",
+      "tags": [
+        "fastapi",
+        "openapi",
+        "pydantic",
+        "computed-field",
+        "schema-generation"
+      ],
+      "fix": {
+        "title": "FastAPI OpenAPI uses the input schema for response models with nested computed fields",
+        "symptom": "Generated OpenAPI for a response model references the input schema of a nested model, so computed fields are missing from documented responses and generated clients get wrong types, when that model is used for both input and output.",
+        "context": "Python, FastAPI with Pydantic v2 computed_field, separate input and output schemas.",
+        "rootCause": "The check for computed fields inspected only the top-level model, so a model containing nested models with computed fields was not recognised as needing a separate output schema.",
+        "resolution": "Detect computed fields recursively: walk model fields and generic type arguments of each annotation, return true if any nested BaseModel declares computed fields, and track visited models to terminate on recursive types. A single nested dataclass case is handled; lists of dataclasses with computed fields were noted as not yet covered.",
+        "verification": {
+          "check": "Run tests/test_computed_fields.py and tests/test_openapi_separate_input_output_schemas.py.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "4dc8ec54-9350-4973-81a2-20c0cfd53c53",
+      "id": "sha256:3fc4076d7f9cca3e915ed207cfb8630feb52aa9b9599b2c1e7d2c1b2a7757718",
+      "createdAt": "2026-11-11T22:11:07Z",
+      "stack": "Python / Backend",
+      "difficulty": "common-ai-trap",
+      "repo": "fastapi/fastapi",
+      "license": "MIT",
+      "prNumber": 16734,
+      "sourceUrl": "https://github.com/fastapi/fastapi/pull/16734",
+      "commitSha": "eb2f4926de7c9f79f5d2f8a7823742737ca2a978",
+      "tags": [
+        "fastapi",
+        "sync-dependency",
+        "cancellation",
+        "threadpool",
+        "context-manager"
+      ],
+      "fix": {
+        "title": "FastAPI synchronous yield dependency skips __exit__ on request cancellation",
+        "symptom": "A sync yield dependency run in the threadpool never executes its cleanup when the request is cancelled, leaking database sessions, file handles or locks.",
+        "context": "Python, FastAPI synchronous generator dependencies via contextmanager_in_threadpool, AnyIO cancellation.",
+        "rootCause": "Exit handling was written as except Exception plus a success branch. Cancellation is not an Exception subclass, so on cancellation __exit__ was not run by either path.",
+        "resolution": "Call __enter__ before the try block so __exit__ runs only after a successful enter, and structure cleanup so it also runs for cancellation (BaseException), shielding it with an AnyIO CancelScope and keeping the dedicated exit limiter so cleanup cannot deadlock waiting for worker capacity. Never rely on except Exception for resource release; use finally or handle BaseException.",
+        "verification": {
+          "check": "Run tests/test_concurrency.py covering cleanup of synchronous context managers under cancellation.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "9f340dec-576f-4334-8b24-818b44d825f7",
+      "id": "sha256:cab0a05179d928c6fb51f7024555251d88604f9a6393210fc34446c1ea816725",
+      "createdAt": "2026-11-13T17:22:01Z",
+      "stack": "Python / Backend",
+      "difficulty": "common-ai-trap",
+      "repo": "fastapi/fastapi",
+      "license": "MIT",
+      "prNumber": 16739,
+      "sourceUrl": "https://github.com/fastapi/fastapi/pull/16739",
+      "commitSha": "5f4f9c197654e22c39456bd9c3928069d54c0c41",
+      "tags": [
+        "fastapi",
+        "yield-dependency",
+        "cancellation",
+        "anyio",
+        "resource-leak"
+      ],
+      "fix": {
+        "title": "FastAPI async yield dependency cleanup is interrupted when the request is cancelled",
+        "symptom": "When a request is cancelled, for example by client disconnect or a timeout, awaits in the teardown of an async yield dependency are cancelled too, so sessions, connections or locks may not be released.",
+        "context": "Python, FastAPI async generator dependencies with yield, AnyIO cancellation, HTTP and WebSocket requests.",
+        "rootCause": "The dependency's async context manager exit ran inside the cancelled scope, so the first await during cleanup was itself cancelled.",
+        "resolution": "Run async yield dependency exits through a context manager wrapper that shields the exit with an AnyIO CancelScope, tracked per request and exit stack, and check for pending cancellation afterwards so it still propagates. In your own dependencies on affected versions, wrap awaited cleanup in anyio.CancelScope(shield=True).",
+        "verification": {
+          "check": "Run tests/test_async_dependency_cleanup.py.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "a6137b52-392d-4ea5-85f6-2680bf99afc3",
+      "id": "sha256:fc712db9b24ef3f067e833b270c842b6dcc2b4e2f49697c70791c03d60cae6e5",
+      "createdAt": "2026-12-03T12:56:06Z",
+      "stack": "Python / Backend",
+      "difficulty": "niche",
+      "repo": "fastapi/fastapi",
+      "license": "MIT",
+      "prNumber": 16861,
+      "sourceUrl": "https://github.com/fastapi/fastapi/pull/16861",
+      "commitSha": "8f57e886cc04973eac9cf13c7bb6aabc982b16dd",
+      "tags": [
+        "fastapi",
+        "swagger-ui",
+        "file-upload",
+        "openapi",
+        "uploadfile"
+      ],
+      "fix": {
+        "title": "FastAPI list of UploadFile renders no file pickers in Swagger UI",
+        "symptom": "In the interactive docs, parameters typed as a list or optional list of UploadFile show text inputs instead of multiple file upload pickers.",
+        "context": "Python, FastAPI file parameters, OpenAPI contentMediaType application/octet-stream, Swagger UI.",
+        "rootCause": "The UploadFile JSON schema declared only contentMediaType. Swagger UI needs format: binary, particularly on array items, to render file pickers.",
+        "resolution": "Emit format: binary alongside contentMediaType application/octet-stream for UploadFile, and post-process file field schemas recursively through items, anyOf and prefixItems to add the hint where contentMediaType is octet-stream and no contentEncoding is set.",
+        "verification": {
+          "check": "Run tests/test_request_params/test_file/test_list.py and test_optional_list.py.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "410ee790-b574-4f7f-8e56-9d529ebaba2b",
+      "id": "sha256:4483771efd4567036a23fd757b5ff85c2e6dcc1fb2bd4a79bc5836da8b2de23b",
+      "createdAt": "2026-02-12T21:07:51Z",
+      "stack": "Python / Backend",
+      "difficulty": "niche",
+      "repo": "pallets/flask",
+      "license": "BSD-3-Clause",
+      "prNumber": 5917,
+      "sourceUrl": "https://github.com/pallets/flask/pull/5917",
+      "commitSha": "12e95c93b488725f80753f34b2e0d24838ca4646",
+      "tags": [
+        "flask",
+        "routing",
+        "options-method",
+        "cors",
+        "configuration"
+      ],
+      "fix": {
+        "title": "Flask provide_automatic_options=True cannot re-enable OPTIONS when disabled in config",
+        "symptom": "Passing provide_automatic_options=True to a route or view has no effect when PROVIDE_AUTOMATIC_OPTIONS is False; OPTIONS requests still get 405. Only disabling worked.",
+        "context": "Python, Flask add_url_rule, class-based views and CORS preflight handling.",
+        "rootCause": "OPTIONS was added to the required methods only inside the branch where the argument was neither passed nor set on the view function, so an explicit True never registered the method.",
+        "resolution": "Resolve the flag in order (argument, view attribute, then default from config and methods) and add OPTIONS to the required methods whenever the resolved flag is true, not only in the default branch.",
+        "verification": {
+          "check": "Run tests/test_basic.py, tests/test_views.py and tests/test_blueprints.py.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "b1f03aa4-cbde-4742-87d0-9c91c4823d26",
+      "id": "sha256:8e8d614d35b73d6237a393366fb5ab577c0c8a09250d024b2abee3b66a9d8a79",
+      "createdAt": "2026-08-11T19:48:41Z",
+      "stack": "Python / Backend",
+      "difficulty": "common-ai-trap",
+      "repo": "pallets/flask",
+      "license": "BSD-3-Clause",
+      "prNumber": 6096,
+      "sourceUrl": "https://github.com/pallets/flask/pull/6096",
+      "commitSha": "05e9c6bd630ecf4ec0ec884b1fc7901663737bc7",
+      "tags": [
+        "flask",
+        "ipv6",
+        "server_name",
+        "url-parsing",
+        "host-port"
+      ],
+      "fix": {
+        "title": "Flask mis-parses IPv6 SERVER_NAME by splitting on the first colon",
+        "symptom": "With an IPv6 address in SERVER_NAME such as [::1]:5000, app.run derives a wrong host or port, or fails converting the port to int.",
+        "context": "Python, Flask app.run and test client with IPv6 literals in SERVER_NAME or host values.",
+        "rootCause": "Host and port were split with partition(':'), which cuts inside an IPv6 literal because the address itself contains colons.",
+        "resolution": "Parse host:port values with a URL parser: urlsplit(f'//{server_name}') and read .hostname and .port, checking port with is not None so zero is preserved. Never use split or partition on ':' for values that may contain IPv6 addresses.",
+        "verification": {
+          "check": "Run tests/test_basic.py and tests/test_testing.py.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "271b449a-ee23-48cb-8e4e-13b4c22d5442",
+      "id": "sha256:e3f3da1edc23c464191e7ff0989f50a57a89f653882cd8df01ead1e58f2fee1d",
+      "createdAt": "2026-07-29T09:30:59Z",
+      "stack": "Python / Backend",
+      "difficulty": "niche",
+      "repo": "pydantic/pydantic",
+      "license": "MIT",
+      "prNumber": 13516,
+      "sourceUrl": "https://github.com/pydantic/pydantic/pull/13516",
+      "commitSha": "60d4c4873e44d587c8d70d7a1c731f7361fe55eb",
+      "tags": [
+        "pydantic",
+        "pipeline-api",
+        "constraints",
+        "validation",
+        "core-schema"
+      ],
+      "fix": {
+        "title": "Pydantic experimental pipeline API misapplies constraints based on constraint value type",
+        "symptom": "Constraints such as gt applied through the experimental pipeline API on int, float or decimal steps behave incorrectly when the bound's Python type does not exactly match the schema type.",
+        "context": "Python, pydantic.experimental.pipeline validate_as with annotated_types constraints.",
+        "rootCause": "The pipeline code branched on matching isinstance checks between schema type and constraint value before writing the constraint into the core schema, although pydantic-core already casts constraint values when building the validator.",
+        "resolution": "Write the constraint directly into the copied core schema whenever the schema type is int, float or decimal, and let pydantic-core handle casting. Remove the per-type isinstance gating.",
+        "verification": {
+          "check": "Run tests/test_pipeline.py.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "a906151d-f1f4-4635-8336-59a42bd63eee",
+      "id": "sha256:41ea519d5d0d65858a53779efa0cf1e9a0cc9dcb6e1c2a136e53606d9c330e2a",
+      "createdAt": "2026-09-29T19:09:21Z",
+      "stack": "Python / Backend",
+      "difficulty": "niche",
+      "repo": "pydantic/pydantic",
+      "license": "MIT",
+      "prNumber": 13891,
+      "sourceUrl": "https://github.com/pydantic/pydantic/pull/13891",
+      "commitSha": "b0cd9d347dc4159043620fde554cbd63d08e3ad5",
+      "tags": [
+        "pydantic",
+        "json-schema",
+        "dataclass",
+        "typeddict",
+        "config-propagation"
+      ],
+      "fix": {
+        "title": "Pydantic JSON Schema ignores parent config for stdlib dataclasses and TypedDicts",
+        "symptom": "model_json_schema omits constraints such as maxLength from nested stdlib dataclass or TypedDict fields although validation enforces the parent's str_max_length, so published schemas disagree with actual validation and serialization.",
+        "context": "Python, Pydantic v2 model_config propagation to nested stdlib dataclasses and TypedDict without their own config.",
+        "rootCause": "Core schema generation lets such types inherit the parent config, but JSON Schema generation pushed an empty dict for them, which replaced rather than inherited the parent configuration.",
+        "resolution": "When the nested type has no config of its own, push None so the parent config remains in effect; use the type's own config if present, and substitute an empty dict only where class-level updates need a mapping. Class-level settings like title and json_schema_extra are not inherited. Distinguish 'no config' from 'empty config'.",
+        "verification": {
+          "check": "Run tests/test_json_schema.py.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "8941cb1b-ecdd-41e8-8591-fbd3253eddde",
+      "id": "sha256:8dcb99db57a26fdf551ccc9217eca27c3e291459581e7a3ffd2cf1978bc3c0ec",
+      "createdAt": "2026-11-29T15:05:19Z",
+      "stack": "Python / Backend",
+      "difficulty": "common-ai-trap",
+      "repo": "pydantic/pydantic",
+      "license": "MIT",
+      "prNumber": 14440,
+      "sourceUrl": "https://github.com/pydantic/pydantic/pull/14440",
+      "commitSha": "2497e321d04a4fe24571d1f6cb8d36a50419e79a",
+      "tags": [
+        "pydantic",
+        "pydantic-core",
+        "serialization",
+        "decimal",
+        "error-swallowing"
+      ],
+      "fix": {
+        "title": "Pydantic JSON serialization writes <unprintable Decimal object> instead of raising",
+        "symptom": "model_dump_json or dump_json succeeds but the output contains \"<unprintable Decimal object>\" when str() on a Decimal or Fraction raises, including when a signal handler or Ctrl-C raises during serialization. Corrupt data is persisted as if serialization succeeded.",
+        "context": "Python, Pydantic v2 JSON mode serialization of Decimal and Fraction values and dict keys, Rust PyO3 core.",
+        "rootCause": "pydantic-core converted these values with PyO3's to_string(), which discards any exception from str() and substitutes a placeholder string.",
+        "resolution": "Call str() through the fallible API (value.str()? in PyO3) and propagate the error for both values and dict keys, so callers get PydanticSerializationError. In PyO3 code avoid to_string() on Python objects where failures matter.",
+        "verification": {
+          "check": "Run tests/types/test_decimal.py and tests/types/test_fraction.py.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "fd8a2518-2546-440f-8c77-22ff237f70e8",
+      "id": "sha256:a9c8d55cc0aab09f210a43fa5f767cacc9d0b59d67278b616bd51220ab2f27d9",
+      "createdAt": "2026-11-30T09:23:36Z",
+      "stack": "Systems / Infra",
+      "difficulty": "niche",
+      "repo": "docker/compose",
+      "license": "Apache-2.0",
+      "prNumber": 14464,
+      "sourceUrl": "https://github.com/docker/compose/pull/14464",
+      "commitSha": "229102337a26f0dfcc344d03a2aea0c71da62197",
+      "tags": [
+        "docker-compose",
+        "image-pull",
+        "deduplication",
+        "containerd",
+        "platform"
+      ],
+      "fix": {
+        "title": "Docker Compose up pulls a shared image once per service",
+        "symptom": "up sends one pull request per service for the same missing image; with the containerd image store this unpacks the same layers in parallel many times, for example 21 services sharing a 5.7 GB image with heavy containerd write errors. docker compose pull sends only one.",
+        "context": "Docker Compose up and pull with several services, volumes or pre_start hooks referencing one image.",
+        "rootCause": "up scheduled a pull per service without considering the shared image reference, while pull deduplicated by reference alone, which also collapsed distinct platforms into one pull.",
+        "resolution": "Schedule pulls for both commands through one shared structure keyed by image reference and platform, covering services, volume images and pre_start hooks. Hooks and volume images without a platform use the default platform; the same image for different platforms is still pulled once each.",
+        "verification": {
+          "check": "Run pkg/compose/pull_test.go comparing the pull requests issued by up and pull.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "91984ad8-7bb3-4190-8e50-cfed0fe823d9",
+      "id": "sha256:8c63bd4fcf8f01fe293cf3fe6faa090a31f93d0dad7b88612ffc56002fa415bf",
+      "createdAt": "2026-11-27T13:08:03Z",
+      "stack": "Systems / Infra",
+      "difficulty": "niche",
+      "repo": "docker/compose",
+      "license": "Apache-2.0",
+      "prNumber": 14555,
+      "sourceUrl": "https://github.com/docker/compose/pull/14555",
+      "commitSha": "60046ef6022f64924562cb01806aaee0353ea5a1",
+      "tags": [
+        "docker-compose",
+        "pre-stop-hook",
+        "recreate",
+        "reconciliation",
+        "lifecycle"
+      ],
+      "fix": {
+        "title": "Docker Compose up skips pre_stop hooks for containers it recreates",
+        "symptom": "pre_stop hooks run or not depending on why up stops a container: the container replaced during a recreate is stopped without running its hooks, so graceful shutdown or drain logic is silently skipped.",
+        "context": "Docker Compose up reconciliation with pre_stop lifecycle hooks, recreate, scale down, network or volume changes.",
+        "rootCause": "Hooks were run inside the executor's stop and deliberately skipped for recreated containers, because running them after the replacement existed could strand the temporary replacement if a hook failed. Stop, restart and down each had separate copies of the logic.",
+        "resolution": "Model pre_stop as its own operation in the reconciliation plan that every stop depends on. For recreation run hooks before creating the replacement, so a failing hook aborts with the old container still running and nothing left behind. Run hooks once per container, skip containers with no running process, and make the executor stop a plain stop.",
+        "verification": {
+          "check": "Run internal/e2e/hooks_plan_stop_test.go and internal/e2e/hooks_test.go.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "b14f6158-7682-4013-8c26-415c20aabafd",
+      "id": "sha256:7d6b1a371649b3b0fdd03ef5f3fb41bf5bfdc8db680a9bcd880cf41f10e348af",
+      "createdAt": "2026-09-19T06:41:53Z",
+      "stack": "Systems / Infra",
+      "difficulty": "common-ai-trap",
+      "repo": "gin-gonic/gin",
+      "license": "MIT",
+      "prNumber": 4800,
+      "sourceUrl": "https://github.com/gin-gonic/gin/pull/4800",
+      "commitSha": "d8f2d588d7573b3438cfc95b7a47f9ec8966273c",
+      "tags": [
+        "gin",
+        "http-server",
+        "slowloris",
+        "readheadertimeout",
+        "security"
+      ],
+      "fix": {
+        "title": "Gin Engine.Run creates an http.Server with no header read timeout, enabling slowloris",
+        "symptom": "Servers started with the default Run, RunTLS or RunListener helpers let slow clients hold connections open indefinitely while trickling headers, exhausting goroutines and file descriptors.",
+        "context": "Go net/http with Gin default run helpers exposed to untrusted clients.",
+        "rootCause": "The helpers constructed http.Server without ReadHeaderTimeout, and Go's zero value means no limit.",
+        "resolution": "Set ReadHeaderTimeout on the server, with a new Engine.ReadHeaderTimeout field defaulting to 10 seconds and zero or negative values falling back to that default. ReadHeaderTimeout limits header reads without breaking slow responses or large uploads. For disabled or additional timeouts, build your own http.Server with the engine as handler.",
+        "verification": {
+          "check": "Run gin_test.go ReadHeaderTimeout default, custom and zero-fallback tests.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "04d8a3dd-df9d-4af6-8b2d-b3e8aa2617ed",
+      "id": "sha256:6bec63a1297754a98007b89bf76d7fff881cf15033db2490ddd347026cd67bd7",
+      "createdAt": "2026-09-19T13:11:33Z",
+      "stack": "Systems / Infra",
+      "difficulty": "niche",
+      "repo": "gin-gonic/gin",
+      "license": "MIT",
+      "prNumber": 4819,
+      "sourceUrl": "https://github.com/gin-gonic/gin/pull/4819",
+      "commitSha": "3b08cd7235bd5ad2f055aa9e38135f111f6c5926",
+      "tags": [
+        "gin",
+        "router",
+        "slice-bounds",
+        "panic",
+        "pooled-state"
+      ],
+      "fix": {
+        "title": "Gin panics with slice bounds out of range in getValue when HandleMethodNotAllowed is enabled",
+        "symptom": "Requests crash with runtime error: slice bounds out of range [:x+1] with capacity x inside route matching, before any handler runs, when HandleMethodNotAllowed = true.",
+        "context": "Go, Gin radix tree routing across multiple method trees with pooled Context.",
+        "rootCause": "The 405 handling loop calls getValue once per method tree reusing the same pooled skippedNodes backtracking stack. It grew by raw reslicing and was cleared only once per request, so residue from earlier trees accumulated past capacity.",
+        "resolution": "Reset the stack at the entry of getValue (*skippedNodes = (*skippedNodes)[:0]) so every walk starts empty, covering all callers. Any reused scratch buffer passed into a function should be reset by the function that depends on it being empty.",
+        "verification": {
+          "check": "Run routes_test.go TestIssue4818 cases, including many method trees and the 405 Allow header.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "3486cc10-34d7-4d3b-8230-56c23d244f06",
+      "id": "sha256:8acec33e3bedf8ed38050eaaaf5b6d1bddf67d3d8a88ee9afd9fee297f3011c9",
+      "createdAt": "2026-10-10T04:18:55Z",
+      "stack": "Systems / Infra",
+      "difficulty": "niche",
+      "repo": "gin-gonic/gin",
+      "license": "MIT",
+      "prNumber": 4852,
+      "sourceUrl": "https://github.com/gin-gonic/gin/pull/4852",
+      "commitSha": "ea9fab99e01d55a5e4f8daacc0d11ccffaee0a15",
+      "tags": [
+        "gin",
+        "radix-tree",
+        "sync-pool",
+        "late-route-registration",
+        "panic"
+      ],
+      "fix": {
+        "title": "Gin panics in the router after routes are registered once requests have been served",
+        "symptom": "After adding deeper wildcard routes at runtime, the next request needing more backtracking panics with slice bounds out of range [:2] with capacity 1, inside the router so Recovery middleware does not catch it.",
+        "context": "Go, Gin with routes registered after contexts were pooled, parameter routes requiring backtracking.",
+        "rootCause": "Pooled contexts kept the skippedNodes capacity captured when allocated. addRoute could later raise maxSections without resizing them, and the walk grew the stack by reslicing, which cannot exceed capacity.",
+        "resolution": "Grow the backtrack stack with append instead of reslicing to index+1 so stale pooled capacity expands as needed, and keep the reset at function entry. Do not assume pooled objects reflect configuration changed after their allocation.",
+        "verification": {
+          "check": "Run routes_test.go TestLateRouteRegistrationSkippedNodes with the race detector.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "c3adf4f1-ebdb-46ab-8177-a164e6754e9b",
+      "id": "sha256:b56a1a8d4972328597060fb2291981eabe406fc2bad2f36c0085e5d27da40906",
+      "createdAt": "2026-09-25T06:01:38Z",
+      "stack": "Systems / Infra",
+      "difficulty": "common-ai-trap",
+      "repo": "gin-gonic/gin",
+      "license": "MIT",
+      "prNumber": 4854,
+      "sourceUrl": "https://github.com/gin-gonic/gin/pull/4854",
+      "commitSha": "1bd0ecf2d3e08da37efa270bb7be20c1eddb0d68",
+      "tags": [
+        "gin",
+        "data-race",
+        "goroutine",
+        "mutex",
+        "context-copy"
+      ],
+      "fix": {
+        "title": "Gin Context.Copy reads Keys before locking and races with Context.Set",
+        "symptom": "go test -race reports unsynchronized access between Context.Copy and Context.Set, and the copied context can miss keys that were already set, when contexts are shared with background goroutines.",
+        "context": "Go, Gin Context.Copy used to hand context to goroutines while another goroutine calls c.Set.",
+        "rootCause": "The map field was read into a local variable before acquiring the read lock; only the clone happened under the lock. Set can assign the map under the write lock, so the captured header could be stale or nil.",
+        "resolution": "Load the field inside the critical section: acquire c.mu.RLock, then call maps.Clone(c.Keys), then unlock. Taking a local alias of shared state before locking defeats the lock; maps.Clone already returns nil for a nil map.",
+        "verification": {
+          "check": "Run go test -race with TestCopyConcurrentWithSet and TestContextCopy in context_test.go.",
+          "outcome": "passed"
+        }
+      }
+    },
+    {
+      "eventId": "d2a663d7-ba95-4c75-8837-d4238a079c66",
+      "id": "sha256:83e50f95a5b50e97be0d56575d460ba10e8762af5a64c5d2bcf77e287035f430",
+      "createdAt": "2026-11-19T12:03:00Z",
+      "stack": "Systems / Infra",
+      "difficulty": "niche",
+      "repo": "tokio-rs/tokio",
+      "license": "MIT",
+      "prNumber": 8781,
+      "sourceUrl": "https://github.com/tokio-rs/tokio/pull/8781",
+      "commitSha": "3f0ffc85f51c71d97bce72e0f8b80ece9b8b4892",
+      "tags": [
+        "tokio",
+        "length-delimited-codec",
+        "infinite-loop",
+        "dos",
+        "framing"
+      ],
+      "fix": {
+        "title": "Tokio LengthDelimitedCodec spins forever on a zero-length frame with num_skip(0)",
+        "symptom": "A worker thread sits at 100% CPU and a Framed stream yields empty frames endlessly after a remote peer sends four zero bytes, when the codec is configured with num_skip(0).",
+        "context": "Rust, tokio-util LengthDelimitedCodec decoding untrusted network input with custom num_skip or length_adjustment.",
+        "rootCause": "With num_skip 0 and a zero length, decoding the head advanced no bytes and decoding the data split off zero bytes, so the same header was parsed again on every call. Frames ending before their own length field were not rejected.",
+        "resolution": "In decode_head, return an InvalidData error when the computed frame length plus num_skip is smaller than the head length, using saturating addition. Default configurations still accept zero-length payloads. Any custom decoder must guarantee each emitted frame consumes input or errors.",
+        "verification": {
+          "check": "Run tokio-util/tests/length_delimited.rs.",
+          "outcome": "passed"
+        }
+      }
+    }
+  ]
+}

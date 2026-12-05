@@ -4,6 +4,7 @@ import { layout, notice, type Page } from "./html.ts";
 import { explore, vaccineDetail } from "./pages/vaccines.ts";
 import { jobPage, jobsPage, patchLookupPage, patchPage, repositoriesPage, repositoryPage, runPage } from "./pages/organization.ts";
 import { publishPage } from "./pages/publish.ts";
+import { fixesPage } from "./pages/fixes.ts";
 import { accountPage, apiMessage, loginPage, signupPage, type ApiKey, type Me } from "./pages/account.ts";
 import { apiRequest, isUuid, publicApiUrl, RegistryError, type ApiResponse } from "./registry-client.ts";
 
@@ -53,7 +54,7 @@ const accountPath = /^\/(login|signup|logout|account(\/|$)|auth\/github\/)/;
 const cacheFor = (pathname: string): string => organizationPath.test(pathname) || accountPath.test(pathname) ? "no-store" : "no-cache";
 
 // Routes that accept POST, and the routes that also accept GET. Any other non-GET request answers 405 with Allow: GET.
-const postPaths = new Set(["/login", "/signup", "/logout", "/account/orgs", "/account/active-org", "/account/tokens", "/account/tokens/revoke"]);
+const postPaths = new Set(["/login", "/signup", "/logout", "/account/orgs", "/account/active-org", "/account/tokens", "/account/tokens/revoke", "/account/import-community"]);
 const getAndPostPaths = new Set(["/login", "/signup"]);
 const allowFor = (pathname: string): string => postPaths.has(pathname) ? (getAndPostPaths.has(pathname) ? "GET, POST" : "POST") : "GET";
 
@@ -201,6 +202,7 @@ const flashMessages: Record<string, string> = {
   "org-created": "Organization created. It is now available in your workspace list.",
   "org-switched": "Active organization changed. API keys now apply to it.",
   "token-revoked": "API key revoked. It stops working immediately.",
+  "community-imported": "Open-source community fixes imported into your active workspace.",
 };
 
 function htmlPage(status: number, html: string, cookies: string[] = []): Page {
@@ -355,6 +357,13 @@ async function postAccount(context: Context, path: string, csrfToken: string, fo
   const session = sessionFrom(cookies);
   if (!session) return redirect("/login");
 
+  if (path === "/account/import-community") {
+    const reply = await callApi("POST", "/api/v1/community/import", { sessionToken: session, body: {} });
+    if (reply?.ok) return redirect("/account?flash=community-imported");
+    if (reply?.status === 401) return redirect("/login", [clearSessionCookie(request)]);
+    return renderAccount(request, session, csrfToken, { status: reply ? failureStatus(reply.status) : 503, error: "Community fixes could not be imported. Try again shortly." });
+  }
+
   if (path === "/account/orgs") {
     const slug = (form.get("slug") ?? "").trim();
     if (!ORG_SLUG.test(slug)) return renderAccount(request, session, csrfToken, { status: 422, error: "Use 1 to 63 lowercase letters, digits, or dashes for the slug." });
@@ -419,6 +428,7 @@ async function route(context: Context): Promise<Page> {
   const { url } = context;
   const { pathname } = url;
   if (pathname === "/") return explore(url);
+  if (pathname === "/fixes") return fixesPage(url);
   if (pathname.startsWith("/vaccines/")) return vaccineDetail(segment(pathname, "/vaccines/"));
   if (pathname === "/repositories") return repositoriesPage();
   if (pathname.startsWith("/repositories/")) return repositoryPage(segment(pathname, "/repositories/") ?? "");
@@ -438,8 +448,8 @@ async function route(context: Context): Promise<Page> {
 
 // --- Observability ---------------------------------------------------------------------------------------------------
 
-const exactRoutes = new Set(["/", "/repositories", "/jobs", "/patches", "/publish", "/login", "/signup", "/logout", "/account",
-  "/account/orgs", "/account/active-org", "/account/tokens", "/account/tokens/revoke", "/auth/github/start", "/auth/github/callback",
+const exactRoutes = new Set(["/", "/fixes", "/repositories", "/jobs", "/patches", "/publish", "/login", "/signup", "/logout", "/account",
+  "/account/orgs", "/account/active-org", "/account/tokens", "/account/tokens/revoke", "/account/import-community", "/auth/github/start", "/auth/github/callback",
   "/healthz", "/readyz", "/metrics"]);
 const templateRoutes: [string, string][] = [
   ["/vaccines/", "/vaccines/:digest"], ["/repositories/", "/repositories/:id"], ["/jobs/", "/jobs/:id"], ["/runs/", "/runs/:id"], ["/patches/", "/patches/:id"],
