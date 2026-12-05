@@ -21,6 +21,8 @@
     "./fix-sync": "./src/fix-sync.ts",
     "./auth-store": "./src/auth-store.ts",
     "./repo-immunity": "./src/repo-immunity.ts",
-    "./fix-store": "./src/fix-store.ts"
+    "./fix-store": "./src/fix-store.ts",
+    "./immunity-graph": "./src/immunity-graph.ts",
+    "./propagation": "./src/propagation.ts"
   }
 }

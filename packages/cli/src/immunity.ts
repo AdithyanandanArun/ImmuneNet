@@ -214,6 +214,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"
 
 permissions:
   contents: read
@@ -236,7 +238,16 @@ jobs:
       # Exit codes: 0 pass, 1 protected behavior regressed, 2 required check inconclusive, 3 invalid lock.
       # Make "ImmuneNet guard / immunity" a required status check in branch protection to block merges.
       - name: Run ImmuneNet guard
+        if: github.event_name != 'schedule'
         run: npx --yes immunenet@latest guard --json
+      # Weekly propagation: match newly published fixes to this repository and re-run what they touch.
+      # Needs IMMUNENET_API_URL and a read-scoped IMMUNENET_API_TOKEN secret, plus \`immunenet propagate --enable\`.
+      - name: Propagate new immunity
+        if: github.event_name == 'schedule'
+        env:
+          IMMUNENET_API_URL: \${{ secrets.IMMUNENET_API_URL }}
+          IMMUNENET_API_TOKEN: \${{ secrets.IMMUNENET_API_TOKEN }}
+        run: npx --yes immunenet@latest propagate --run --json
 `;
 
 /** PRE-06: writes a least-privilege GitHub Actions gate for `immunenet guard`. */

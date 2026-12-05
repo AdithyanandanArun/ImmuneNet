@@ -144,6 +144,18 @@ test("real API enforces sharing safety, org isolation, auth scopes, device codes
     assert.equal((await call("/api/v1/fixes", { token: personalToken.token })).body.transfers, undefined, "legacy clients see the unchanged feed shape");
     assert.equal((await call("/api/v1/fixes?limit=501", { token: personalToken.token })).status, 422);
 
+    // NET-06: the exploration ledger lets teammates skip schedules already explored, scoped per organization.
+    const scenarioKey = randomBytes(16).toString("hex");
+    const scheduleDigests = [digestJson({ s: 1 }), digestJson({ s: 2 })];
+    const ledgerPush = await call("/api/v1/exploration/" + scenarioKey, { body: { schedules: scheduleDigests, signatures: [digestJson({ v: "stale" })] }, token: personalToken.token });
+    assert.equal(ledgerPush.status, 200, ledgerPush.text); assert.equal(ledgerPush.body.accepted, 3);
+    assert.equal((await call("/api/v1/exploration/" + scenarioKey, { body: { schedules: scheduleDigests }, token: personalToken.token })).body.accepted, 0, "marks are idempotent");
+    const ledger = await call("/api/v1/exploration/" + scenarioKey, { token: personalToken.token });
+    assert.deepEqual([...ledger.body.schedules].sort(), [...scheduleDigests].sort());
+    assert.equal(ledger.body.signatures.length, 1);
+    assert.deepEqual((await call("/api/v1/exploration/" + scenarioKey, { token: teamToken.token })).body, { schedules: [], signatures: [] });
+    assert.equal((await call("/api/v1/exploration/" + scenarioKey, { body: { schedules: ["nope"] }, token: personalToken.token })).status, 422);
+
     // MEM-06: repository immunity state syncs within an organization, keeps the newest evidence, and stays isolated.
     const repoKey = randomBytes(16).toString("hex");
     const immunityEntry = (verifiedAt: string, command = ["npm", "test"]) => ({

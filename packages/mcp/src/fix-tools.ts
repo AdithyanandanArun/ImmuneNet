@@ -18,6 +18,8 @@ import {
 import { openFixStore, transferRejectionReasons, type FixInput, type SavedFix } from "./fix-store.ts";
 import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixText, resolveHostedSieEnvironment } from "./fix-sync.ts";
 import { FixRouter } from "./fix-routing.ts";
+import { buildImmunityGraph, neighborhood, readDiscoveries, summarizeFamilies } from "./immunity-graph.ts";
+import { readPropagationState } from "./propagation.ts";
 
 export const fixInstructions = [
   "When debugging an ordinary software bug, call search_fixes with the observed symptom and relevant context before implementing a fix.",
@@ -694,6 +696,30 @@ export function registerFixTools(server: McpServer) {
       return result({ status: guard.exitCode === 0 ? "PASS" : guard.exitCode === 1 ? "FAIL" : "INCONCLUSIVE", exitCode: guard.exitCode, touched, results: guard.results });
     } catch (error) {
       return repoError(error);
+    }
+  });
+
+  server.registerTool("immunity_graph", {
+    description: "Summarize the immunity graph: failure families linked to known fixes, verified reuse, this repository's protections, discoveries and propagation advisories. Use family to inspect one family's neighborhood.",
+    inputSchema: z.strictObject({ repoPath: repoPathInput.optional(), family: fixText(80).optional() }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ repoPath, family }) => {
+    try {
+      const repo = repoPath ? resolve(repoPath) : undefined;
+      const lock = repo ? (() => { try { return loadImmunity(repo); } catch { return undefined; } })() : undefined;
+      const graph = buildImmunityGraph({
+        fixes: (() => { try { return getStore().list(); } catch { return []; } })(),
+        ...(lock ? { lock } : {}), ...(repo ? { discoveries: readDiscoveries(repo), repoLabel: repo.split("/").at(-1) ?? "repository" } : {}),
+      });
+      const families = summarizeFamilies(graph);
+      if (family) {
+        const focused = neighborhood(graph, `family:${family}`, 1, 40);
+        return result({ family: families.find(item => item.family === family) ?? null, nodes: focused.nodes.map(({ id, kind, label }) => ({ id, kind, label })), edges: focused.edges });
+      }
+      const advisories = repo ? readPropagationState(repo).advisories.slice(0, 5).map(({ fixId, title, verdict, reasons }) => ({ fixId, title, verdict, reasons })) : [];
+      return result({ families: families.slice(0, 15), totals: { nodes: graph.nodes.length, edges: graph.edges.length }, ...(advisories.length ? { advisories } : {}) });
+    } catch {
+      return result({ code: "GRAPH_UNAVAILABLE" }, true);
     }
   });
 

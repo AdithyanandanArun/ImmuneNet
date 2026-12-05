@@ -14,6 +14,7 @@ import { draftFromManifest, extractSourceClaims, importDraft, importSource, Sour
 import { startMcpServer } from "@immunenet/mcp";
 import { configureFixSync, resolveHostedSieEnvironment } from "@immunenet/mcp/fix-sync";
 import { runDiscoverCommand } from "./discover.ts";
+import { runGraphCommand, runPropagateCommand } from "./network.ts";
 import { runGuardCommand, runImmunityCommand, runPreflightCommand, writeCiWorkflow } from "./immunity.ts";
 import { digestJson, parseManifest } from "@immunenet/protocol";
 import { runAuthCommand } from "./auth.ts";
@@ -53,7 +54,10 @@ const help = `Usage: immunenet <command> [options]
   immunity list|push|pull|approve|reject       Show, sync, or review this repository's immunity state
   discover --scenario <file> [--repo <path>]  Explore timing, cancellation, retry and state variations for
            [--corrected <path>] [--emit]      new failures; minimize, emit tests, qualify derivatives
-           [--protect] [--save] [--json]      (exit 0 none, 1 discovered, 2 inconclusive)
+           [--protect] [--save] [--coordinate] (exit 0 none, 1 discovered, 2 inconclusive)
+  propagate [--enable|--disable] [--run]      Match newly synced fixes to this repo and run affected
+            [--repo <path>] [--all] [--json]  protections and explorations (opt-in)
+  graph [--family <name>] [--json|--dot]      Immunity graph of families, fixes, protections, discoveries
   init --ci [--repo <path>]                   Add a GitHub Actions gate that runs immunenet guard
   replay <evidence.json>                      Re-run one recorded sandbox run and compare its output
   repair --plan <plan.json>                   Verify a reviewed repair against its witness and checks
@@ -532,6 +536,14 @@ async function main(args: string[]): Promise<void> {
     }
     case "discover": {
       process.exitCode = await runDiscoverCommand(rest);
+      return;
+    }
+    case "propagate": {
+      process.exitCode = await runPropagateCommand(rest);
+      return;
+    }
+    case "graph": {
+      process.exitCode = await runGraphCommand(rest);
       return;
     }
     case "guard": {

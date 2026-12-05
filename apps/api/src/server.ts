@@ -6,7 +6,7 @@ import pg from "pg";
 import { canonicalJson, digestJson, parseManifest } from "@immunenet/protocol";
 import { RegistryInputError, registryQueries } from "./registry.ts";
 import { FixSyncError, appendFixEvent, parseFixEvent, readFixFeed, readTransferReports, recordTransferReport } from "./fix-sync.ts";
-import { parseImmunityPush, pullImmunity, pushImmunity } from "./immunity-sync.ts";
+import { parseImmunityPush, pullExploration, pullImmunity, pushExploration, pushImmunity } from "./immunity-sync.ts";
 import { AuthError, handleAuthRoute, revokeSelfToken, whoamiPayload } from "./auth.ts";
 import { listAllCommunityFixes, publishCommunityFix } from "./community.ts";
 import { handleSieProxy, probeSieProxy } from "./sie-proxy.ts";
@@ -337,6 +337,13 @@ const server = createServer(async (request, response) => {
         response.setHeader("cache-control", "no-store");
         return reply(response, 200, await readTransferReports(pool, actor.orgId, actor.userId));
       }
+      const explorationRead = /^\/api\/v1\/exploration\/([^/]+)$/.exec(pathname);
+      if (explorationRead?.[1]) {
+        if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+        const actor = await authenticate(request, "fixes:read");
+        response.setHeader("cache-control", "no-store");
+        return reply(response, 200, await pullExploration(pool, actor.orgId, explorationRead[1]));
+      }
       const immunityRead = /^\/api\/v1\/immunity\/([^/]+)$/.exec(pathname);
       if (immunityRead?.[1]) {
         if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
@@ -397,6 +404,14 @@ const server = createServer(async (request, response) => {
       const recorded = await recordTransferReport(pool, actor.orgId, actor.userId, await jsonBody(request));
       response.setHeader("cache-control", "no-store");
       return reply(response, recorded.duplicate ? 200 : 201, recorded);
+    }
+    const explorationWrite = /^\/api\/v1\/exploration\/([^/]+)$/.exec(pathname);
+    if (explorationWrite?.[1]) {
+      if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+      const actor = await authenticate(request, "fixes:write");
+      const pushed = await pushExploration(pool, actor.orgId, actor.userId, explorationWrite[1], await jsonBody(request));
+      response.setHeader("cache-control", "no-store");
+      return reply(response, 200, pushed);
     }
     const immunityWrite = /^\/api\/v1\/immunity\/([^/]+)$/.exec(pathname);
     if (immunityWrite?.[1]) {

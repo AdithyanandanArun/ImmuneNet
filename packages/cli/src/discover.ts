@@ -49,7 +49,7 @@ export async function runDiscoverCommand(args: string[]): Promise<number> {
     scenario: { type: "string" }, repo: { type: "string", default: "." }, seed: { type: "string" },
     "max-runs": { type: "string" }, "budget-ms": { type: "string" }, corrected: { type: "string" },
     emit: { type: "boolean" }, "emit-dir": { type: "string" }, protect: { type: "boolean" }, save: { type: "boolean" },
-    operators: { type: "string" }, json: { type: "boolean" },
+    operators: { type: "string" }, coordinate: { type: "boolean" }, json: { type: "boolean" },
   } });
   if (!values.scenario) {
     throw new Error("Usage: immunenet discover --scenario <file> [--repo <path>] [--seed n] [--max-runs n] [--budget-ms n] [--corrected <path>] [--emit] [--protect] [--save] [--json]");
@@ -59,17 +59,21 @@ export async function runDiscoverCommand(args: string[]): Promise<number> {
   const seed = integer(values.seed, "--seed", 1, 2 ** 31);
   const maxRuns = integer(values["max-runs"], "--max-runs", 1, 2000);
   const budgetMs = integer(values["budget-ms"], "--budget-ms", 1000, 3_600_000);
-  const result = await exploreScenario({
+  const explore = values.coordinate ? (await import("./network.ts")).coordinatedExplore : undefined;
+  const exploreOptions = {
     repo, scenario: values.scenario,
     ...(seed !== undefined ? { seed } : {}), ...(maxRuns !== undefined ? { maxRuns } : {}), ...(budgetMs !== undefined ? { budgetMs } : {}),
     ...(values.corrected ? { correctedRepo: resolve(values.corrected) } : {}), ...(emitDir ? { emitDir } : {}),
     ...(values.operators ? { operators: values.operators.split(",").map(item => item.trim()) as OperatorKind[] } : {}),
-  });
+  };
+  const coordinated = explore ? await explore(exploreOptions) : undefined;
+  const result = coordinated?.result ?? await exploreScenario(exploreOptions);
   const saved = values.save || values.protect ? recordDiscoveries(repo, result, Boolean(values.protect)) : [];
   if (values.json) {
-    console.log(JSON.stringify({ ...result, exploredDigests: result.exploredDigests.length, saved }));
+    console.log(JSON.stringify({ ...result, exploredDigests: result.exploredDigests.length, saved, ...(coordinated ? { coordination: coordinated.coordination } : {}) }));
   } else {
     console.log(`${result.status}  ${result.runs} runs, ${result.coverage.blocks} covered blocks, ${result.inconclusiveRuns} inconclusive`);
+    if (coordinated) console.log(`Coordinated: skipped ${coordinated.coordination.skipped} schedule(s) already explored by teammates${coordinated.coordination.pushed ? "; shared this run" : ""}.`);
     for (const item of result.discoveries) {
       console.log(`- ${item.status.toUpperCase()} ${item.violation}`);
       console.log(`  via ${item.operators.join(" + ")}; minimized to ${item.minimized.events.length} operation(s)${item.testFile ? `; test ${item.testFile}` : ""}`);

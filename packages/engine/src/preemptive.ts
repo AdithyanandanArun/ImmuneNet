@@ -71,7 +71,7 @@ function tokenize(text: string): Set<string> {
   );
 }
 
-function detectFamilies(text: string): Set<string> {
+export function detectFamilies(text: string): Set<string> {
   const lower = text.toLowerCase();
   return new Set(FAMILIES.filter(({ cue }) => cue.test(lower)).map(({ family }) => family));
 }
