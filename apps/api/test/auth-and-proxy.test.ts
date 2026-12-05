@@ -51,13 +51,14 @@ test("self-serve auth, token revocation, hosted SIE proxy, migrations and teleme
       assert.match(result, /skip 008_device_auth_and_org_sharing\.sql/);
     }
 
-    let sieAuth = "", sieBody = Buffer.alloc(0), sieType = "";
+    let sieAuth = "", sieBody = Buffer.alloc(0), sieType = "", sieRequests = 0;
     sie = createHttpServer((req, res) => {
       const chunks: Buffer[] = []; req.on("data", (c: Buffer) => chunks.push(c)); req.on("end", () => {
+        if (req.url !== "/healthz") sieRequests += 1;
         sieAuth = req.headers.authorization ?? ""; sieType = req.headers["content-type"] ?? ""; sieBody = Buffer.concat(chunks);
         if (req.url === "/healthz") { res.writeHead(200).end("ok"); return; }
         if (req.method === "GET") { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ model: req.url })); return; }
-        res.writeHead(201, { "content-type": "application/msgpack" }).end(Buffer.from([0x81, 0xa1, 0x78, 0x01]));
+        res.writeHead(200, { "content-type": "application/msgpack" }).end(Buffer.from([0x81, 0xa1, 0x78, 0x01]));
       });
     });
     await new Promise<void>((resolve) => sie!.listen(0, "127.0.0.1", resolve));
@@ -76,7 +77,7 @@ test("self-serve auth, token revocation, hosted SIE proxy, migrations and teleme
     const portProbe = createNetServer(); await new Promise<void>((resolve) => portProbe.listen(0, "127.0.0.1", resolve));
     const apiPort = (portProbe.address() as { port: number }).port; await new Promise<void>((resolve) => portProbe.close(() => resolve()));
     const baseEnv = { ...process.env } as Record<string, string>;
-    for (const key of ["IMMUNENET_API_WRITES", "IMMUNENET_REGISTRY_SIGNING_KEY_FILE", "IMMUNENET_SELF_SERVE_AUTH", "IMMUNENET_SIE_PROXY", "SIE_BASE_URL", "SIE_API_KEY", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "IMMUNENET_GITHUB_OAUTH_BASE_URL", "IMMUNENET_GITHUB_API_BASE_URL"]) delete baseEnv[key];
+    for (const key of ["IMMUNENET_API_WRITES", "IMMUNENET_REGISTRY_SIGNING_KEY_FILE", "IMMUNENET_SELF_SERVE_AUTH", "IMMUNENET_SIE_PROXY", "IMMUNENET_SIE_CACHE", "SIE_BASE_URL", "SIE_API_KEY", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "IMMUNENET_GITHUB_OAUTH_BASE_URL", "IMMUNENET_GITHUB_API_BASE_URL"]) delete baseEnv[key];
     const writerUrl = `postgres://immunenet_api_writer:${passwords.writer}@127.0.0.1:${mappedPort}/postgres`;
     const api = spawn(process.execPath, [serverPath], { cwd: root, env: { ...baseEnv, IMMUNENET_DATABASE_URL: writerUrl, IMMUNENET_API_HOST: "127.0.0.1", IMMUNENET_API_PORT: String(apiPort), IMMUNENET_API_WRITES: "1", IMMUNENET_REGISTRY_SIGNING_KEY_PEM: pem, IMMUNENET_FIX_SYNC: "1", IMMUNENET_SELF_SERVE_AUTH: "1", IMMUNENET_SIE_PROXY: "1", SIE_BASE_URL: `http://127.0.0.1:${siePort}`, SIE_API_KEY: "mock-upstream-key", GITHUB_CLIENT_ID: "mock-id", GITHUB_CLIENT_SECRET: "mock-secret", IMMUNENET_GITHUB_OAUTH_BASE_URL: `http://127.0.0.1:${oauthPort}`, IMMUNENET_GITHUB_API_BASE_URL: `http://127.0.0.1:${oauthPort}`, IMMUNENET_QUIET_LOGS: "1" }, stdio: ["ignore", "ignore", "pipe"] });
     children.push(api); let stderr = ""; api.stderr?.on("data", (c: Buffer) => { stderr += c.toString(); });
@@ -199,10 +200,33 @@ test("self-serve auth, token revocation, hosted SIE proxy, migrations and teleme
     const getModel = await fetch(base + "/api/v1/sie/v1/models/org/model%20name", { headers: { authorization: `Bearer ${apiToken}` } }); assert.equal(getModel.status, 200); assert.equal(sieAuth, "Bearer mock-upstream-key");
     const binary = Buffer.from([0x81, 0xa1, 0x71, 0x01]);
     const encoded = await fetch(base + "/api/v1/sie/v1/encode/model/name", { method: "POST", headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/msgpack", accept: "application/msgpack" }, body: binary });
-    assert.equal(encoded.status, 201); assert.equal(sieType, "application/msgpack"); assert.deepEqual(sieBody, binary); assert.equal(sieAuth, "Bearer mock-upstream-key");
-    for (const operation of ["score", "extract"]) assert.equal((await fetch(base + `/api/v1/sie/v1/${operation}/model`, { method: "POST", headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" }, body: "{}" })).status, 201);
+    assert.equal(encoded.status, 200); assert.equal(sieType, "application/msgpack"); assert.deepEqual(sieBody, binary); assert.equal(sieAuth, "Bearer mock-upstream-key");
+    const timing = encoded.headers.get("server-timing") ?? "";
+    assert.match(timing, /auth;dur=/); assert.match(timing, /upstream;dur=/); assert.match(timing, /total;dur=/);
+    assert.equal(encoded.headers.get("x-immunenet-sie-cache"), "MISS");
+    const encodeUpstreamCalls = sieRequests;
+    const encodedCached = await fetch(base + "/api/v1/sie/v1/encode/model/name", { method: "POST", headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/msgpack", accept: "application/msgpack" }, body: binary });
+    assert.equal(encodedCached.status, 200);
+    assert.equal(encodedCached.headers.get("x-immunenet-sie-cache"), "HIT");
+    assert.equal(sieRequests, encodeUpstreamCalls, "encode cache hit must not reach upstream");
+    for (const operation of ["score", "extract"]) assert.equal((await fetch(base + `/api/v1/sie/v1/${operation}/model`, { method: "POST", headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" }, body: "{}" })).status, 200);
+    const scoreBody = "{\"query\":\"cache\"}";
+    const scoreFirst = await fetch(base + "/api/v1/sie/v1/score/cache-model", { method: "POST", headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" }, body: scoreBody });
+    assert.equal(scoreFirst.status, 200);
+    assert.equal(scoreFirst.headers.get("x-immunenet-sie-cache"), "MISS");
+    const scoreUpstreamCalls = sieRequests;
+    const scoreSecond = await fetch(base + "/api/v1/sie/v1/score/cache-model", { method: "POST", headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" }, body: scoreBody });
+    assert.equal(scoreSecond.status, 200);
+    assert.equal(scoreSecond.headers.get("x-immunenet-sie-cache"), "HIT");
+    assert.equal(sieRequests, scoreUpstreamCalls, "score cache hit must not reach upstream");
     assert.equal((await call("/readyz")).status, 200);
-    const metrics = await fetch(base + "/metrics"); assert.match(await metrics.text(), /immunenet_http_requests_total/);
+    const metricsText = await (await fetch(base + "/metrics")).text();
+    assert.match(metricsText, /immunenet_http_requests_total/);
+    assert.match(metricsText, /immunenet_sie_proxy_upstream_duration_ms_sum\{operation="encode"\}/);
+    assert.match(metricsText, /immunenet_sie_proxy_upstream_duration_ms_count\{operation="encode"\}/);
+    assert.match(metricsText, /immunenet_sie_proxy_auth_duration_ms_sum\{operation="encode"\}/);
+    assert.match(metricsText, /immunenet_sie_proxy_cache_total\{operation="encode",result="hit"\} 1/);
+    assert.match(metricsText, /immunenet_sie_proxy_cache_total\{operation="score",result="hit"\} 1/);
     assert.ok((await fetch(base + "/healthz")).headers.get("x-request-id"));
     assert.equal((await call(`/api/v1/tokens/${tokenId}/revoke`, "POST", {}, session)).status, 200);
     assert.equal((await call("/api/v1/fixes", "GET", undefined, undefined, apiToken)).status, 401);

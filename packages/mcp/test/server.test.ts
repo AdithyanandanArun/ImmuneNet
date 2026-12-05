@@ -42,7 +42,7 @@ test("the installed-command entry point saves across sessions and distinguishes 
     const client = new Client({ name: "immunenet-fix-memory-test", version: "1.0.0" });
     await client.connect(new StdioClientTransport({
       command: process.execPath, args: [executable, "mcp"],
-      env: { IMMUNENET_FIX_DB: join(directory, "fixes.sqlite3"), SIE_BASE_URL: "", SIE_API_KEY: "", IMMUNENET_API_URL: "", IMMUNENET_API_TOKEN: "" },
+      env: { IMMUNENET_FIX_DB: join(directory, "fixes.sqlite3"), SIE_BASE_URL: "", SIE_API_KEY: "", IMMUNENET_API_URL: "", IMMUNENET_API_TOKEN: "", IMMUNENET_NO_AUTH_FILE: "1" },
     }));
     return client;
   }
@@ -57,7 +57,8 @@ test("the installed-command entry point saves across sessions and distinguishes 
     try {
       assert.match(first.getInstructions() ?? "", /search_fixes.*save_fix/);
       const miss = await first.callTool({ name: "search_fixes", arguments: { symptom: fix.symptom } });
-      assert.deepEqual(miss.structuredContent, { status: "NO_MATCH", candidates: [], search: null });
+      assert.equal((miss.structuredContent as { status: string }).status, "NO_MATCH");
+      assert.equal((miss.structuredContent as { action: string }).action, "CONTINUE_WITHOUT_IMMUNENET");
       const invalid = await first.callTool({ name: "save_fix", arguments: { ...fix, verification: { ...fix.verification, outcome: "failed" } } });
       assert.equal(invalid.isError, true);
       const saved = await first.callTool({ name: "save_fix", arguments: fix });
@@ -65,6 +66,9 @@ test("the installed-command entry point saves across sessions and distinguishes 
       id = record.id;
       assert.match(String(id), /^sha256:[0-9a-f]{64}$/);
       assert.equal(record.status, "SAVED");
+      const exact = await first.callTool({ name: "search_fixes", arguments: { symptom: fix.symptom } });
+      assert.equal((exact.structuredContent as { search: { tier: string } }).search.tier, "L0");
+      assert.equal((exact.structuredContent as { status: string }).status, "CANDIDATES");
     } finally {
       await first.close();
     }
@@ -73,7 +77,7 @@ test("the installed-command entry point saves across sessions and distinguishes 
     try {
       const duplicate = await second.callTool({ name: "save_fix", arguments: fix });
       assert.deepEqual(duplicate.structuredContent, { id, status: "ALREADY_SAVED", verificationSource: "agent-reported" });
-      const unavailable = await second.callTool({ name: "search_fixes", arguments: { symptom: fix.symptom } });
+      const unavailable = await second.callTool({ name: "search_fixes", arguments: { symptom: "A paraphrased cache refresh issue occurs after repeated stale reads." } });
       assert.equal(unavailable.isError, true);
       assert.deepEqual(unavailable.structuredContent, { status: "SEARCH_UNAVAILABLE", code: "SIE_CONFIGURATION_REQUIRED" });
       const outcomeId = "0192aa00-1bee-4308-97ca-e87655003581";

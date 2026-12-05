@@ -115,6 +115,7 @@ async function withInMemoryMcp(
     IMMUNENET_FIX_DB: join(dir, "fixes.sqlite3"),
     IMMUNENET_API_URL: undefined,
     IMMUNENET_API_TOKEN: undefined,
+    IMMUNENET_NO_AUTH_FILE: "1",
     SIE_BASE_URL: undefined,
     SIE_API_KEY: undefined,
     SIE_EMBED_MODEL: undefined,
@@ -227,14 +228,14 @@ test("resolveHostedSieEnvironment ignores incomplete or invalid hosted settings 
 
 test("search_fixes uses the hosted SIE proxy with only IMMUNENET_API_URL and IMMUNENET_API_TOKEN set", async () => {
   await withHostedApi(async (baseUrl, sieRequests, fixEvents) => {
-    await withInMemoryMcp({ IMMUNENET_API_URL: baseUrl, IMMUNENET_API_TOKEN: token }, async (client) => {
+    await withInMemoryMcp({ IMMUNENET_API_URL: baseUrl, IMMUNENET_API_TOKEN: token, IMMUNENET_RERANK_MODE: "always" }, async (client) => {
       const saved = await client.callTool({ name: "save_fix", arguments: fix });
       const savedBody = saved.structuredContent as { id: string; status: string };
       assert.equal(savedBody.status, "SAVED");
 
       const found = await client.callTool({
         name: "search_fixes",
-        arguments: { symptom: "A retry created a duplicate memory entry.", context: "Client retried after a dropped connection." },
+        arguments: { symptom: "A retry caused the same resolution to be stored more than once.", context: "Client retried after a dropped connection." },
       });
       assert.notEqual(found.isError, true);
       const body = found.structuredContent as {
@@ -263,7 +264,7 @@ test("search_fixes skips reranking when the hosted reranker is opted out", async
   await withHostedApi(async (baseUrl, sieRequests) => {
     await withInMemoryMcp({ IMMUNENET_API_URL: baseUrl, IMMUNENET_API_TOKEN: token, SIE_RERANK_MODEL: "none" }, async (client) => {
       await client.callTool({ name: "save_fix", arguments: fix });
-      const found = await client.callTool({ name: "search_fixes", arguments: { symptom: "A retry created a duplicate memory entry." } });
+      const found = await client.callTool({ name: "search_fixes", arguments: { symptom: "A retry caused the same resolution to be stored more than once." } });
       const body = found.structuredContent as { status: string; search: { reranked: boolean } };
       assert.equal(body.status, "CANDIDATES");
       assert.equal(body.search.reranked, false);
@@ -274,10 +275,10 @@ test("search_fixes skips reranking when the hosted reranker is opted out", async
 });
 
 test("search_fixes reports SIE_CONFIGURATION_REQUIRED when neither hosted nor explicit SIE settings exist", async () => {
-  await withInMemoryMcp({}, async (client) => {
+  await withInMemoryMcp({ IMMUNENET_RERANK_MODE: undefined }, async (client) => {
     const saved = await client.callTool({ name: "save_fix", arguments: fix });
     assert.equal((saved.structuredContent as { status: string }).status, "SAVED");
-    const found = await client.callTool({ name: "search_fixes", arguments: { symptom: "A retry created a duplicate memory entry." } });
+    const found = await client.callTool({ name: "search_fixes", arguments: { symptom: "A retry caused the same resolution to be stored more than once." } });
     assert.equal(found.isError, true);
     assert.equal((found.structuredContent as { status: string; code: string }).status, "SEARCH_UNAVAILABLE");
     assert.equal((found.structuredContent as { code: string }).code, "SIE_CONFIGURATION_REQUIRED");

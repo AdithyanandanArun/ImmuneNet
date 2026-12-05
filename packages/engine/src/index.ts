@@ -7,3 +7,5 @@ export * from "./repair/verify.ts";
 export { planQueueBinding } from "./binding/queue.ts";
 export type { QueueBindingPlan } from "./binding/queue.ts";
 export { compileQueueBinding } from "./binding/compile.ts";
+export * from "./immunity-memory.ts";
+export * from "./preemptive.ts";

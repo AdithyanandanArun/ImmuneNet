@@ -1,21 +1,22 @@
 export type BugSummary = { symptom: string; context?: string; rootCause?: string };
 export type FixMechanism = { family: string; mechanism: string };
 
-const asyncWork = /\b(?:requests?|fetch(?:es)?|load(?:er|s)?|reloads?|refresh(?:es)?|jobs?|tasks?|promises?|invocations?)\b/i;
-const asyncDuplicate = /\b(?:duplicate[ds]?|overlapping|redundant|coalesc\w*|deduplicat\w*|more than one|(?:every|each) (?:\w+ ){0,3}(?:read|call|caller|request)|multiple (?:loader |background )?(?:calls|loads|fetches|reloads|refreshes|requests))\b/i;
+const asyncWork = /\b(?:requests?|fetch(?:es)?|load(?:er|s)?|reloads?|refresh(?:es)?|jobs?|tasks?|promises?|invocations?|deliver(?:y|ies))\b/i;
+const asyncDuplicate = /\b(?:duplicate[ds]?|overlapping|overlap|redundant|coalesc\w*|deduplicat\w*|more than one|(?:every|each) (?:\w+ ){0,3}(?:read|call|caller|request)|multiple (?:loader |background )?(?:calls|loads|fetches|reloads|refreshes|requests))\b/i;
 const asyncInvalidation = /\b(?:invalidat\w*|clear(?:ed|ing)?|reset|expir\w*|supersed\w*|cancel\w*|generation|epoch)\b/i;
-const asyncLate = /\b(?:in[- ]flight|pending|earlier|older|afterwards|(?:original|previous) (?:request|load)|stale|obsolete|late|complet\w*|settl\w*)\b/i;
-const asyncApplied = /\b(?:repopulat\w*|overwrit\w*|publish\w*|writ(?:e|es|ing|ten)|stor(?:e|es|ing|ed)|commit\w*|appl(?:y|ies|ied|ying)|visible again)\b/i;
+const asyncLate = /\b(?:in[- ]flight|pending|earlier|older|old|afterwards|(?:original|previous) (?:request|load)|stale|obsolete|late|complet\w*|settl\w*)\b/i;
+const asyncApplied = /\b(?:repopulat\w*|overwrit\w*|publish\w*|writ(?:e|es|ing|ten)|stor(?:e|es|ing|ed)|commit\w*|appl(?:y|ies|ied|ying)|updat(?:e|es|ing|ed)|visible again)\b/i;
 
 const domainTaxonomy: Array<{ family: string; mechanism: string; pattern: RegExp }> = [
-  { family: "auth-session", mechanism: "authorization-bypass", pattern: /\b(?:authori[sz]ation bypass|missing (?:rbac|role|scope|tenant|permission)|(?:rbac|role|scope|tenant) check|access control|cross[- ]tenant|unauthori[sz]ed access)\b/i },
+  { family: "auth-session", mechanism: "authorization-bypass", pattern: /\b(?:authori[sz]ation bypass|(?:missing|no|without|skips?|omits?|lacks?) (?:an? |its )?(?:rbac|role|scope|tenant|permission|write)(?: check| validation)?|(?:rbac|role|scope|tenant|permission) check|access control|cross[- ]tenant|unauthori[sz]ed access)\b/i },
   { family: "auth-session", mechanism: "csrf-cookie", pattern: /\b(?:csrf|cross[- ]site request forgery|same ?site|samesite|secure cookie|cookie policy|cookie rejection|cookie rejected)\b/i },
   { family: "auth-session", mechanism: "expired-session", pattern: /\b(?:expired|stale|invalid|refresh(?:ed|ing|al)?)\b.{0,80}\b(?:session|token|credential|jwt)\b|\b(?:session|token|credential|jwt)\b.{0,80}\b(?:expired|stale|refresh(?:ed|ing|al)?)\b/i },
   { family: "db-transaction", mechanism: "deadlock-serialization", pattern: /\b(?:deadlock|seriali[sz]ation failur\w*|seriali[sz]ation error|transaction conflict|retry transaction|transaction retry)\b/i },
   { family: "db-transaction", mechanism: "connection-pool-leak", pattern: /\b(?:connection|client|pool)\b.{0,60}\b(?:leak|unreleased|not (?:returned|released|closed)|exhaust(?:ed|ion))\b|\b(?:pool exhaustion|connection leak|leaked connection)\b/i },
   { family: "db-transaction", mechanism: "query-n-plus-one", pattern: /\b(?:n\s*\+\s*1|n-plus-one|too many queries|query per (?:row|item|record)|missing batching|unbatched queries)\b/i },
-  { family: "resource-lifecycle", mechanism: "use-after-close", pattern: /\b(?:use after close|after (?:the )?(?:stream|client|handle|connection) (?:was )?closed|write to closed|read from closed|closed (?:stream|client|handle))\b/i },
-  { family: "resource-lifecycle", mechanism: "handle-listener-leak", pattern: /\b(?:event listeners?|listeners?|timer|file descriptor|handle)\b.{0,80}\b(?:leak|not (?:removed|cleared|closed)|unreleased|accumulat\w*)\b|\b(?:leak\w*|accumulat\w*)\b.{0,80}\b(?:event listeners?|listeners?|timer|file descriptor|handle)\b/i },
+  { family: "db-transaction", mechanism: "transaction-atomicity", pattern: /\b(?:atomic rollback|partial (?:write|order|update)|(?:outside|escaped) (?:a |its |the )?(?:single )?(?:database )?transaction|leaves? .{0,40}committed)\b/i },
+  { family: "resource-lifecycle", mechanism: "use-after-close", pattern: /\b(?:use after close|(?:after|while) (?:the |its )?(?:stream|socket|client|handle|connection).{0,35}(?:was |has (?:already )?)?closed|write to closed|read from closed|closed (?:stream|socket|client|handle)|(?:stream|socket|handle|connection) (?:reports? )?closed while .{0,30}writ(?:e|es|ing))\b/i },
+  { family: "resource-lifecycle", mechanism: "handle-listener-leak", pattern: /\b(?:event listeners?|listeners?|timers?|(?:file |open )?descriptors?|handles?)\b.{0,80}\b(?:leak|not (?:removed|cleared|closed)|unreleased|unclosed|accumulat\w*|pile up)\b|\b(?:leak\w*|accumulat\w*|pile up)\b.{0,80}\b(?:event listeners?|listeners?|timers?|(?:file |open )?descriptors?|handles?)\b/i },
   { family: "serialization-parsing", mechanism: "timezone-date-drift", pattern: /\b(?:timezone|time zone|utc|dst|daylight saving|local time|date parsing|date drift|off[- ]by[- ]one date)\b/i },
   { family: "serialization-parsing", mechanism: "encoding-escaping", pattern: /\b(?:utf[- ]?8|encoding|character set|csv|json|url)\b.{0,80}\b(?:escap\w*|truncat\w*|corrupt\w*|encoding|decod\w*)\b|\b(?:escap\w*|truncat\w*|corrupt\w*)\b.{0,80}\b(?:utf[- ]?8|encoding|csv|json|url)\b/i },
   { family: "build-config", mechanism: "module-resolution", pattern: /\b(?:esm|cjs|commonjs|module resolution|import\/export|import or export|module not found|cannot find module)\b/i },
@@ -38,14 +39,14 @@ function classifyAsync(text: string): FixMechanism | undefined {
   return undefined;
 }
 
-function classifyText(text: string): FixMechanism | undefined {
+export function classifyTextMechanism(text: string): FixMechanism | undefined {
   const domainMatch = domainTaxonomy.find(entry => entry.pattern.test(text));
   if (domainMatch) return { family: domainMatch.family, mechanism: domainMatch.mechanism };
   return classifyAsync(text);
 }
 
 export function classifyFixMechanism(query: BugSummary): FixMechanism | undefined {
-  return classifyText(query.symptom) ?? classifyText([query.symptom, query.context, query.rootCause].filter(Boolean).join("\n"));
+  return classifyTextMechanism(query.symptom) ?? classifyTextMechanism([query.symptom, query.context, query.rootCause].filter(Boolean).join("\n"));
 }
 
 export function compatibleFixMechanism(query: BugSummary) {

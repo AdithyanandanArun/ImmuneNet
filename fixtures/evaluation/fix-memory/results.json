@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "measuredAt": "2026-12-03T18:31:10.318Z",
+  "measuredAt": "2026-12-05T16:42:57.776Z",
   "corpus": {
     "fixes": 600,
     "queries": 36,
@@ -15,14 +15,14 @@
     "maxInflight": 4,
     "cacheEnabled": true,
     "embedDimensions": 384,
-    "embeddingWarmupMs": 12827.950676,
+    "embeddingWarmupMs": 13876.031875,
     "embeddingRequests": {
       "documents": 600,
       "providerCalls": 19,
       "cacheHits": 0,
       "requestLatencyMs": {
-        "p50": 8905,
-        "p95": 12757
+        "p50": 7633,
+        "p95": 13821
       }
     }
   },
@@ -33,8 +33,8 @@
       "recallAt1": 1,
       "recallAt3": 1,
       "mrr": 1,
-      "distractorFalsePositives": 5,
-      "distractorFalsePositiveRate": 0.4166666666666667,
+      "distractorFalsePositives": 0,
+      "distractorFalsePositiveRate": 0,
       "perQuery": [
         {
           "id": "q-async-1",
@@ -90,7 +90,7 @@
               "id": "sha256:f3d5d5a60165818689455073056094834546cf0fc61a0ef737fce9cf98055ff3",
               "title": "Bound duplicate webhook delivery",
               "similarity": 0.8494632863989379,
-              "rerankScore": 6.638854503631592
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -104,7 +104,7 @@
             {
               "id": "sha256:149aea0324f694d81c440690ba66fff79af277cb50e93453ac30715e2af2101b",
               "title": "Enforce tenant scope on exports",
-              "similarity": 0.7484658894722336,
+              "similarity": 0.7484658905346796,
               "rerankScore": 4.101946830749512
             }
           ],
@@ -120,7 +120,7 @@
               "id": "sha256:b3ac4b0675818078701f2e7089c16afbcdfbf8a1045074f2401566b337358a88",
               "title": "Allow the cross-site sign-in callback cookie",
               "similarity": 0.7191297626128117,
-              "rerankScore": 5.796587944030762
+              "rerankScore": 5.79658842086792
             }
           ],
           "targetRank": 1,
@@ -150,7 +150,7 @@
               "id": "sha256:16c1b78d85e61594977bea6a7e71b8ef23d1929a2fa8be033e2a8b5959e9c4a7",
               "title": "Require the write scope for mutations",
               "similarity": 0.8575071440738057,
-              "rerankScore": 5.362902641296387
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -165,7 +165,7 @@
               "id": "sha256:e63710e50f99330144c0bf8a58966747b3eb69e300b41e48bfd3b57ffb4019f6",
               "title": "Retry serialization failures with bounded backoff",
               "similarity": 0.8666073477340577,
-              "rerankScore": 6.542726993560791
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -210,7 +210,7 @@
               "id": "sha256:1e115b4d025ec7297de32bd39d35fdcfc368e0bfacd1e45fdcbc443140c11d3d",
               "title": "Rollback the partial order update",
               "similarity": 0.74743495977184,
-              "rerankScore": 4.456754207611084
+              "rerankScore": 4.456754684448242
             }
           ],
           "targetRank": 1,
@@ -225,7 +225,7 @@
               "id": "sha256:3fadc756bf04d52c922d285dbc9ecefce35707bc0ca43cff030749fb5d347a9b",
               "title": "Stop writing after the socket closes",
               "similarity": 0.7161532848341109,
-              "rerankScore": 3.755753755569458
+              "rerankScore": 3.755753993988037
             }
           ],
           "targetRank": 1,
@@ -239,8 +239,8 @@
             {
               "id": "sha256:b3d718f78d6565ef52d3f5421fb373611e1b13cdbec44b72aff0b2d4c4db1b18",
               "title": "Remove resize listeners when panels unmount",
-              "similarity": 0.8379654100780238,
-              "rerankScore": 4.504449844360352
+              "similarity": 0.8379654415406464,
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -285,7 +285,7 @@
               "id": "sha256:b75597090de7db660cec9d77dee251605037f1c90dc912fddd997ab6487b6d38",
               "title": "Parse calendar dates in UTC",
               "similarity": 0.831541969691886,
-              "rerankScore": 4.745445251464844
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -300,7 +300,7 @@
               "id": "sha256:8d79e13725f075faff4ae3e7570d2eec279def1e4f108fff2e7326858f0764dc",
               "title": "Preserve UTF-8 characters in CSV exports",
               "similarity": 0.8451249657661636,
-              "rerankScore": 4.769420623779297
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -315,7 +315,7 @@
               "id": "sha256:2a3456d32660c68befde8ff4b17a609be1f9118ff80c9361bfbda77eb5d07c64",
               "title": "Escape JSON strings in generated payloads",
               "similarity": 0.5815344541926956,
-              "rerankScore": 1.671553373336792
+              "rerankScore": 1.6715540885925293
             }
           ],
           "targetRank": 1,
@@ -345,7 +345,7 @@
               "id": "sha256:c0bfab16b140b189f1a06c4b9ad145bb719d96a94860f9fed848ba8a23414c2f",
               "title": "Resolve ESM imports with explicit extensions",
               "similarity": 0.8621560571329431,
-              "rerankScore": 7.555420875549316
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -360,7 +360,13 @@
               "id": "sha256:cd6b4845cb6a4efedc4d305980e4f5bb2d556874862c9e1cc871d0e1065752ca",
               "title": "Resolve configuration from the application root",
               "similarity": 0.8314517676258042,
-              "rerankScore": 6.155073165893555
+              "rerankScore": null
+            },
+            {
+              "id": "sha256:92635a85cd588a898f6bafe2ddd5e862444fb02c8d7042fc579f9963f0b21f2e",
+              "title": "Load the correct environment value in the worker",
+              "similarity": 0.5799680199607951,
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -375,7 +381,7 @@
               "id": "sha256:92635a85cd588a898f6bafe2ddd5e862444fb02c8d7042fc579f9963f0b21f2e",
               "title": "Load the correct environment value in the worker",
               "similarity": 0.7010270496491223,
-              "rerankScore": 4.0690460205078125
+              "rerankScore": 4.069046497344971
             }
           ],
           "targetRank": 1,
@@ -400,31 +406,17 @@
           "id": "n-hard-1",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:b3ac4b0675818078701f2e7089c16afbcdfbf8a1045074f2401566b337358a88",
-              "title": "Allow the cross-site sign-in callback cookie",
-              "similarity": 0.733234787341833,
-              "rerankScore": 4.691612243652344
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-2",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:d7a2552150381eb37985f15019953379aad8899480522c474855dca724d17467",
-              "title": "Release database clients after failed requests",
-              "similarity": 0.6230997125286623,
-              "rerankScore": 2.5576658248901367
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-3",
@@ -438,46 +430,25 @@
           "id": "n-hard-4",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:b75597090de7db660cec9d77dee251605037f1c90dc912fddd997ab6487b6d38",
-              "title": "Parse calendar dates in UTC",
-              "similarity": 0.7968967935166402,
-              "rerankScore": 5.831661701202393
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-5",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:c0bfab16b140b189f1a06c4b9ad145bb719d96a94860f9fed848ba8a23414c2f",
-              "title": "Resolve ESM imports with explicit extensions",
-              "similarity": 0.666449783220197,
-              "rerankScore": 4.50713586807251
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-6",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:5884ee2cd620d0973a326a6f7f533a1292d7d6cc02e76ff349b67403db090cc3",
-              "title": "Ignore a response from before invalidation",
-              "similarity": 0.565127271276571,
-              "rerankScore": 2.2393276691436768
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-unrelated-1",
@@ -530,8 +501,8 @@
       ]
     },
     "latencyMs": {
-      "p50": 2703.816025,
-      "p95": 4793.040194000001
+      "p50": 360.13580100000036,
+      "p95": 451.5562229999996
     }
   },
   "warmHybridRerank": {
@@ -541,8 +512,8 @@
       "recallAt1": 1,
       "recallAt3": 1,
       "mrr": 1,
-      "distractorFalsePositives": 5,
-      "distractorFalsePositiveRate": 0.4166666666666667,
+      "distractorFalsePositives": 0,
+      "distractorFalsePositiveRate": 0,
       "perQuery": [
         {
           "id": "q-async-1",
@@ -553,7 +524,7 @@
               "id": "sha256:22fccb3bf68a20cc5205c1d4b25fa055f5707187b8c2f25f322542dd847452e9",
               "title": "Coalesce duplicate dashboard loads",
               "similarity": 0.6543923249827928,
-              "rerankScore": 3.120495319366455
+              "rerankScore": 3.1204957962036133
             }
           ],
           "targetRank": 1,
@@ -598,7 +569,7 @@
               "id": "sha256:f3d5d5a60165818689455073056094834546cf0fc61a0ef737fce9cf98055ff3",
               "title": "Bound duplicate webhook delivery",
               "similarity": 0.8494632863989379,
-              "rerankScore": 6.638854503631592
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -612,7 +583,7 @@
             {
               "id": "sha256:149aea0324f694d81c440690ba66fff79af277cb50e93453ac30715e2af2101b",
               "title": "Enforce tenant scope on exports",
-              "similarity": 0.7484658894722336,
+              "similarity": 0.7484658905346796,
               "rerankScore": 4.101946830749512
             }
           ],
@@ -628,7 +599,7 @@
               "id": "sha256:b3ac4b0675818078701f2e7089c16afbcdfbf8a1045074f2401566b337358a88",
               "title": "Allow the cross-site sign-in callback cookie",
               "similarity": 0.7191297626128117,
-              "rerankScore": 5.796587944030762
+              "rerankScore": 5.79658842086792
             }
           ],
           "targetRank": 1,
@@ -658,7 +629,7 @@
               "id": "sha256:16c1b78d85e61594977bea6a7e71b8ef23d1929a2fa8be033e2a8b5959e9c4a7",
               "title": "Require the write scope for mutations",
               "similarity": 0.8575071440738057,
-              "rerankScore": 5.362902641296387
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -673,7 +644,7 @@
               "id": "sha256:e63710e50f99330144c0bf8a58966747b3eb69e300b41e48bfd3b57ffb4019f6",
               "title": "Retry serialization failures with bounded backoff",
               "similarity": 0.8666073477340577,
-              "rerankScore": 6.542726993560791
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -718,7 +689,7 @@
               "id": "sha256:1e115b4d025ec7297de32bd39d35fdcfc368e0bfacd1e45fdcbc443140c11d3d",
               "title": "Rollback the partial order update",
               "similarity": 0.74743495977184,
-              "rerankScore": 4.456754207611084
+              "rerankScore": 4.456754684448242
             }
           ],
           "targetRank": 1,
@@ -733,7 +704,7 @@
               "id": "sha256:3fadc756bf04d52c922d285dbc9ecefce35707bc0ca43cff030749fb5d347a9b",
               "title": "Stop writing after the socket closes",
               "similarity": 0.7161532848341109,
-              "rerankScore": 3.755753755569458
+              "rerankScore": 3.755753993988037
             }
           ],
           "targetRank": 1,
@@ -747,8 +718,8 @@
             {
               "id": "sha256:b3d718f78d6565ef52d3f5421fb373611e1b13cdbec44b72aff0b2d4c4db1b18",
               "title": "Remove resize listeners when panels unmount",
-              "similarity": 0.8379654100780238,
-              "rerankScore": 4.504449844360352
+              "similarity": 0.8379654415406464,
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -793,7 +764,7 @@
               "id": "sha256:b75597090de7db660cec9d77dee251605037f1c90dc912fddd997ab6487b6d38",
               "title": "Parse calendar dates in UTC",
               "similarity": 0.831541969691886,
-              "rerankScore": 4.745445251464844
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -808,7 +779,7 @@
               "id": "sha256:8d79e13725f075faff4ae3e7570d2eec279def1e4f108fff2e7326858f0764dc",
               "title": "Preserve UTF-8 characters in CSV exports",
               "similarity": 0.8451249657661636,
-              "rerankScore": 4.769420623779297
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -823,7 +794,7 @@
               "id": "sha256:2a3456d32660c68befde8ff4b17a609be1f9118ff80c9361bfbda77eb5d07c64",
               "title": "Escape JSON strings in generated payloads",
               "similarity": 0.5815344541926956,
-              "rerankScore": 1.671553373336792
+              "rerankScore": 1.6715540885925293
             }
           ],
           "targetRank": 1,
@@ -853,7 +824,7 @@
               "id": "sha256:c0bfab16b140b189f1a06c4b9ad145bb719d96a94860f9fed848ba8a23414c2f",
               "title": "Resolve ESM imports with explicit extensions",
               "similarity": 0.8621560571329431,
-              "rerankScore": 7.555420875549316
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -868,7 +839,13 @@
               "id": "sha256:cd6b4845cb6a4efedc4d305980e4f5bb2d556874862c9e1cc871d0e1065752ca",
               "title": "Resolve configuration from the application root",
               "similarity": 0.8314517676258042,
-              "rerankScore": 6.155072212219238
+              "rerankScore": null
+            },
+            {
+              "id": "sha256:92635a85cd588a898f6bafe2ddd5e862444fb02c8d7042fc579f9963f0b21f2e",
+              "title": "Load the correct environment value in the worker",
+              "similarity": 0.5799680199607951,
+              "rerankScore": null
             }
           ],
           "targetRank": 1,
@@ -883,7 +860,7 @@
               "id": "sha256:92635a85cd588a898f6bafe2ddd5e862444fb02c8d7042fc579f9963f0b21f2e",
               "title": "Load the correct environment value in the worker",
               "similarity": 0.7010270496491223,
-              "rerankScore": 4.0690460205078125
+              "rerankScore": 4.069046497344971
             }
           ],
           "targetRank": 1,
@@ -908,31 +885,17 @@
           "id": "n-hard-1",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:b3ac4b0675818078701f2e7089c16afbcdfbf8a1045074f2401566b337358a88",
-              "title": "Allow the cross-site sign-in callback cookie",
-              "similarity": 0.733234787341833,
-              "rerankScore": 4.691612243652344
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-2",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:d7a2552150381eb37985f15019953379aad8899480522c474855dca724d17467",
-              "title": "Release database clients after failed requests",
-              "similarity": 0.6230997125286623,
-              "rerankScore": 2.557666540145874
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-3",
@@ -946,46 +909,25 @@
           "id": "n-hard-4",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:b75597090de7db660cec9d77dee251605037f1c90dc912fddd997ab6487b6d38",
-              "title": "Parse calendar dates in UTC",
-              "similarity": 0.7968967935166402,
-              "rerankScore": 5.831661701202393
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-5",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:c0bfab16b140b189f1a06c4b9ad145bb719d96a94860f9fed848ba8a23414c2f",
-              "title": "Resolve ESM imports with explicit extensions",
-              "similarity": 0.666449783220197,
-              "rerankScore": 4.50713586807251
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-6",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:5884ee2cd620d0973a326a6f7f533a1292d7d6cc02e76ff349b67403db090cc3",
-              "title": "Ignore a response from before invalidation",
-              "similarity": 0.565127271276571,
-              "rerankScore": 2.2393276691436768
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-unrelated-1",
@@ -1038,8 +980,8 @@
       ]
     },
     "latencyMs": {
-      "p50": 408.7671410000039,
-      "p95": 1742.0442719999992
+      "p50": 310.53726800000004,
+      "p95": 388.37799099999756
     }
   },
   "warmDenseOnly": {
@@ -1049,8 +991,8 @@
       "recallAt1": 1,
       "recallAt3": 1,
       "mrr": 1,
-      "distractorFalsePositives": 7,
-      "distractorFalsePositiveRate": 0.5833333333333334,
+      "distractorFalsePositives": 2,
+      "distractorFalsePositiveRate": 0.16666666666666666,
       "perQuery": [
         {
           "id": "q-async-1",
@@ -1120,7 +1062,7 @@
             {
               "id": "sha256:149aea0324f694d81c440690ba66fff79af277cb50e93453ac30715e2af2101b",
               "title": "Enforce tenant scope on exports",
-              "similarity": 0.7484658894722336,
+              "similarity": 0.7484658905346796,
               "rerankScore": null
             }
           ],
@@ -1255,7 +1197,7 @@
             {
               "id": "sha256:b3d718f78d6565ef52d3f5421fb373611e1b13cdbec44b72aff0b2d4c4db1b18",
               "title": "Remove resize listeners when panels unmount",
-              "similarity": 0.8379654100780238,
+              "similarity": 0.8379654415406464,
               "rerankScore": null
             }
           ],
@@ -1422,88 +1364,47 @@
           "id": "n-hard-1",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:b3ac4b0675818078701f2e7089c16afbcdfbf8a1045074f2401566b337358a88",
-              "title": "Allow the cross-site sign-in callback cookie",
-              "similarity": 0.733234787341833,
-              "rerankScore": null
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-2",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:d7a2552150381eb37985f15019953379aad8899480522c474855dca724d17467",
-              "title": "Release database clients after failed requests",
-              "similarity": 0.6230997125286623,
-              "rerankScore": null
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-3",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:3fadc756bf04d52c922d285dbc9ecefce35707bc0ca43cff030749fb5d347a9b",
-              "title": "Stop writing after the socket closes",
-              "similarity": 0.6266172477906656,
-              "rerankScore": null
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-4",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:b75597090de7db660cec9d77dee251605037f1c90dc912fddd997ab6487b6d38",
-              "title": "Parse calendar dates in UTC",
-              "similarity": 0.7968967935166402,
-              "rerankScore": null
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-5",
           "expected": "NO_MATCH",
           "target": null,
-          "returned": [
-            {
-              "id": "sha256:c0bfab16b140b189f1a06c4b9ad145bb719d96a94860f9fed848ba8a23414c2f",
-              "title": "Resolve ESM imports with explicit extensions",
-              "similarity": 0.666449783220197,
-              "rerankScore": null
-            }
-          ],
+          "returned": [],
           "targetRank": null,
-          "outcome": "FALSE_POSITIVE"
+          "outcome": "CORRECT_NO_MATCH"
         },
         {
           "id": "n-hard-6",
           "expected": "NO_MATCH",
           "target": null,
           "returned": [
-            {
-              "id": "sha256:5884ee2cd620d0973a326a6f7f533a1292d7d6cc02e76ff349b67403db090cc3",
-              "title": "Ignore a response from before invalidation",
-              "similarity": 0.565127271276571,
-              "rerankScore": null
-            },
             {
               "id": "sha256:22065ebce7faeef6470a01edef9ba3f794df5aee76928626913363eec8b6f033",
               "title": "Cache expiration: preserve client state 36",
@@ -1590,8 +1491,8 @@
       ]
     },
     "latencyMs": {
-      "p50": 60.01671699999133,
-      "p95": 90.19291199999861
+      "p50": 63.79207099999621,
+      "p95": 100.92506400000275
     }
   },
   "caveat": "Cold means first query-embedding pass after document index warm-up; warm repeats the same queries with SIE embedding cache hits. Reranker requests still run on each pass."

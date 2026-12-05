@@ -9,7 +9,7 @@ import { FixSyncError, appendFixEvent, parseFixEvent, readFixFeed } from "./fix-
 import { AuthError, handleAuthRoute, revokeSelfToken, whoamiPayload } from "./auth.ts";
 import { listAllCommunityFixes, publishCommunityFix } from "./community.ts";
 import { handleSieProxy, probeSieProxy } from "./sie-proxy.ts";
-import { metrics, normalizeRoute, recordRequest } from "./telemetry.ts";
+import { dbLatency, metrics, normalizeRoute, recordRequest } from "./telemetry.ts";
 
 const database = process.env.IMMUNENET_DATABASE_URL || process.env.DATABASE_URL;
 if (!database) throw new Error("Set IMMUNENET_DATABASE_URL or DATABASE_URL to the registry database connection URL");
@@ -317,8 +317,16 @@ const server = createServer(async (request, response) => {
       if (pathname === "/api/v1/changes") return reply(response, 200, await registry.changes(searchParams));
       if (pathname === "/api/v1/fixes") {
         if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+        const totalStartedAt = performance.now();
+        const authStartedAt = performance.now();
         const actor = await authenticate(request, "fixes:read");
-        return reply(response, 200, await readFixFeed(pool, actor.orgId, actor.userId, searchParams.get("since")));
+        const authMs = performance.now() - authStartedAt;
+        const dbStartedAt = performance.now();
+        const feed = await readFixFeed(pool, actor.orgId, actor.userId, searchParams.get("since"));
+        const dbMs = performance.now() - dbStartedAt;
+        dbLatency("/api/v1/fixes", dbMs);
+        response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, total;dur=${(performance.now() - totalStartedAt).toFixed(1)}`);
+        return reply(response, 200, feed);
       }
       const detail = /^\/api\/v1\/versions\/([^/]+)$/.exec(pathname);
       if (detail?.[1]) {
@@ -352,12 +360,19 @@ const server = createServer(async (request, response) => {
     }
     if (pathname === "/api/v1/fixes") {
       if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+      const totalStartedAt = performance.now();
+      const authStartedAt = performance.now();
       const actor = await authenticate(request, "fixes:write");
+      const authMs = performance.now() - authStartedAt;
       const event = parseFixEvent(await jsonBody(request));
+      const dbStartedAt = performance.now();
       const result = await appendFixEvent(pool, actor.orgId, actor.userId, event);
       if (!result.duplicate && event.type === "save") {
         await publishCommunityFix(pool, actor.orgId, event).catch(() => false);
       }
+      const dbMs = performance.now() - dbStartedAt;
+      dbLatency("/api/v1/fixes", dbMs);
+      response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, total;dur=${(performance.now() - totalStartedAt).toFixed(1)}`);
       return reply(response, result.duplicate ? 200 : 201, { eventId: event.eventId, sequence: result.sequence, duplicate: result.duplicate });
     }
     if (!writesEnabled) return reply(response, 503, { code: "WRITES_DISABLED", message: "This API instance serves read-only routes" });

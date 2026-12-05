@@ -1,5 +1,7 @@
 import { reciprocalRankFusion } from "@immunenet/engine";
 import type { InferenceClient } from "@immunenet/inference";
+import { assessApplicability, type ApplicabilityAssessment } from "./fix-applicability.ts";
+import type { DetectedEnvironment } from "./fix-context.ts";
 import { compatibleFixMechanism } from "./fix-mechanism.ts";
 import type { FixInput, SavedFix } from "./fix-store.ts";
 
@@ -13,6 +15,8 @@ type SearchOptions = {
   minSimilarity?: number;
   minRerankScore?: number;
   rerank?: boolean;
+  adaptive?: boolean;
+  rerankMode?: "adaptive" | "always" | "off";
   lexicalIds?: readonly string[];
   getVector?: (id: string) => Float32Array | undefined;
   putVector?: (id: string, vector: Float32Array) => void;
@@ -38,8 +42,12 @@ export function cosineSimilarity(left: Float32Array, right: Float32Array): numbe
   return unitSimilarity(normalized(left), normalized(right));
 }
 
+export function normalizedFingerprint(text: string) {
+  return text.toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, " ").trim().replace(/\s+/g, " ");
+}
+
 export async function searchSavedFixes(
-  query: { symptom: string; context?: string; rootCause?: string },
+  query: { symptom: string; context?: string; rootCause?: string; rawError?: string; env?: DetectedEnvironment },
   savedFixes: readonly SavedFix[],
   inference: FixSearchInference,
   options: SearchOptions = {},
@@ -50,17 +58,39 @@ export async function searchSavedFixes(
     throw new Error("minSimilarity must be a finite number between 0 and 1");
   }
   if (!Number.isFinite(minRerankScore)) throw new Error("minRerankScore must be finite");
-  const fixes = savedFixes.filter(compatibleFixMechanism(query));
+  const started = performance.now();
+  const emptyTiming = { totalMs: 0, syncMs: 0, storeMs: 0, embedMs: 0, rerankMs: 0 };
+  const compatible = compatibleFixMechanism(query);
+  const fingerprint = normalizedFingerprint(query.symptom);
+  if (options.adaptive !== false && fingerprint.length >= 20) {
+    const exact = savedFixes.find(fix =>
+      normalizedFingerprint(fix.symptom) === fingerprint &&
+      compatible(fix) &&
+      assessApplicability(query, fix, { similarity: 1 }).verdict !== "NOT_APPLICABLE",
+    );
+    if (exact) {
+      const applicability = assessApplicability(query, exact, { similarity: 1, lexicalRank: 1 });
+      return {
+        status: "CANDIDATES",
+        candidates: [{ ...exact, similarity: 1, rrfScore: 1, denseRank: 1, lexicalRank: 1, rerankScore: null, rerankRank: null, score: 1, verificationSource: "agent-reported", applicability }],
+        search: { provider: "sie", model: options.model ?? null, reranked: false, tier: "L0", timing: { ...emptyTiming, totalMs: performance.now() - started } },
+      };
+    }
+  }
+  const fixes = savedFixes.filter(compatible);
   if (!fixes.length) {
     return {
       status: "NO_MATCH",
       candidates: [],
-      search: { provider: "sie", model: options.model ?? null, reranked: false },
+      search: { provider: "sie", model: options.model ?? null, reranked: false, tier: "L1", timing: { ...emptyTiming, totalMs: performance.now() - started } },
     };
   }
 
   const queryText = [query.symptom, query.context, query.rootCause].filter(Boolean).join("\n");
+  let embedMs = 0;
+  const embedStart = performance.now();
   const embedded = await inference.embed([queryText], "dense", { isQuery: true });
+  embedMs += performance.now() - embedStart;
   if (embedded.vectors.length !== 1) throw new Error("SIE returned incomplete embeddings");
   const queryVector = normalized(embedded.vectors[0]!);
   const model = embedded.items[0]?.provenance.modelId ?? options.model ?? null;
@@ -73,7 +103,9 @@ export async function searchSavedFixes(
   });
 
   if (missing.length) {
+    const missingStart = performance.now();
     const batch = await inference.embed(missing.map(fixDocument), "dense", { isQuery: false });
+    embedMs += performance.now() - missingStart;
     if (batch.vectors.length !== missing.length) throw new Error("SIE returned incomplete embeddings");
     for (const [i, { id }] of missing.entries()) {
       const vector = normalized(batch.vectors[i]!);
@@ -95,7 +127,7 @@ export async function searchSavedFixes(
   const dense = [...candidatesById.values()].filter(item => item.similarity >= minSimilarity)
     .sort((a, b) => b.similarity - a.similarity || a.id.localeCompare(b.id)).slice(0, 20).map(item => item.id);
   const lexical = [...new Set(options.lexicalIds)].filter(id => candidatesById.has(id)).slice(0, 20);
-  const shortlist = [...reciprocalRankFusion([dense, lexical])].map(([id, rrfScore]) => {
+  const rawShortlist = [...reciprocalRankFusion([dense, lexical])].map(([id, rrfScore]) => {
     const item = candidatesById.get(id)!;
     return {
       ...item,
@@ -109,12 +141,29 @@ export async function searchSavedFixes(
     };
   }).sort((a, b) => b.score - a.score || b.similarity - a.similarity || a.id.localeCompare(b.id));
 
+  // Filter contradicted/incompatible candidates on the small shortlist BEFORE adaptive reranking.
+  const shortlist = rawShortlist
+    .map(item => ({
+      ...item,
+      applicability: assessApplicability(query, item, { similarity: item.similarity, lexicalRank: item.lexicalRank }),
+    }))
+    .filter(item => item.applicability.verdict !== "NOT_APPLICABLE");
+
   let rerankModel: string | undefined;
-  const reranked = Boolean(shortlist.length && options.rerank !== false && inference.rerank);
+  const mode = options.rerankMode ?? (options.rerank === false ? "off" : process.env.IMMUNENET_RERANK_MODE === "always" || process.env.IMMUNENET_RERANK_MODE === "off" ? process.env.IMMUNENET_RERANK_MODE : "adaptive");
+  const first = shortlist[0];
+  const second = shortlist[1];
+  const confident = Boolean(first && first.similarity >= 0.80 && (!second || first.similarity - second.similarity >= 0.08) && (first.lexicalRank === 1 || first.similarity >= 0.84));
+  const reranked = Boolean(shortlist.length && mode !== "off" && inference.rerank && (mode === "always" || !confident));
   let candidates = shortlist.filter(item => item.similarity >= minSimilarity);
+  let rerankMs = 0;
+  let tier: "L2" | "L3" = "L2";
   if (reranked && inference.rerank) {
-    const rerankSet = shortlist.slice(0, 10);
+    tier = "L3";
+    const rerankSet = shortlist.slice(0, 5);
+    const rerankStart = performance.now();
     const ranked = await inference.rerank(queryText, rerankSet.map(item => ({ id: item.id, text: fixDocument(item) })));
+    rerankMs = performance.now() - rerankStart;
     const scores = new Map(ranked.map(row => [row.id ?? rerankSet[row.index]?.id, row.score]));
     if (ranked.length !== rerankSet.length || rerankSet.some(item => !Number.isFinite(scores.get(item.id)))) {
       throw new Error("SIE returned incomplete reranker scores");
@@ -127,9 +176,19 @@ export async function searchSavedFixes(
       .sort((a, b) => b.score - a.score);
   }
 
+  const assessed = candidates
+    .map(({ feedback: _feedback, ...item }) => {
+      const applicability: ApplicabilityAssessment = item.rerankScore !== null
+        ? assessApplicability(query, item, { similarity: item.similarity, rerankScore: item.rerankScore, lexicalRank: item.lexicalRank })
+        : item.applicability;
+      return { ...item, applicability };
+    })
+    .filter(item => item.applicability.verdict !== "NOT_APPLICABLE")
+    .slice(0, 3);
+
   return {
-    status: candidates.length ? "CANDIDATES" : "NO_MATCH",
-    candidates: candidates.slice(0, 3).map(({ feedback: _feedback, ...item }) => item),
-    search: { provider: "sie", model, reranked, ...(rerankModel ? { rerankModel } : {}) },
+    status: assessed.length ? "CANDIDATES" : "NO_MATCH",
+    candidates: assessed,
+    search: { provider: "sie", model, reranked, tier, timing: { ...emptyTiming, embedMs, rerankMs, totalMs: performance.now() - started }, ...(rerankModel ? { rerankModel } : {}) },
   };
 }

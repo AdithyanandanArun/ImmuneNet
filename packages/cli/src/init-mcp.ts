@@ -39,7 +39,7 @@ const GUIDANCE = [
   "## ImmuneNet fix memory",
   "",
   "For an ordinary functional bug, call `search_fixes` from the `immunenet` MCP server with the observed symptom and relevant context before implementing a fix. Compare each candidate with the current bug, and treat similarity as evidence for review rather than proof.",
-  "If a candidate applies, adapt it, run the local regression check, and call `report_fix_outcome` with `helped` or `failed` after the check. An adaptation of an existing fix needs feedback only.",
+  "If a candidate applies, adapt it and run the local regression check. Call `report_fix_outcome` only if the suggested fix failed or caused issues; successful reuse needs no report.",
   "After a new or materially different resolution passes a local check, call `save_fix` with a concise title, symptom, context, root cause, resolution, and `verification: { check, outcome: \"passed\" }`.",
   "Omit secrets, credentials, raw logs, and unrelated work. If search is unavailable, continue normally and say so.",
 ].join("\n");
@@ -58,8 +58,8 @@ const CURSOR_RULE = [
 // nudge as additionalContext only when the event looks relevant, and always exits 0 so it never blocks work.
 // The marker identifies ImmuneNet's hooks; a different command carrying it is treated as a conflict.
 export const HOOK_MARKER = "immunenet:fix-memory";
-const POST_TOOL_MESSAGE = "ImmuneNet fix memory: this looks like a test or regression check. If it failed, call search_fixes with the observed symptom before changing code. If it passed after a fix, call report_fix_outcome for a fix you applied, or save_fix for a new passing resolution.";
-const PROMPT_MESSAGE = "ImmuneNet fix memory: for an ordinary functional bug, call search_fixes with the observed symptom and relevant context before implementing a fix. After a passing regression check, call report_fix_outcome or save_fix.";
+const POST_TOOL_MESSAGE = "ImmuneNet fix memory: this looks like a test or regression check. If it failed, call search_fixes with the observed symptom before changing code. After a passing check, save a new resolution when appropriate; call report_fix_outcome for a reused fix only if it failed or caused issues.";
+const PROMPT_MESSAGE = "ImmuneNet fix memory: for an ordinary functional bug, call search_fixes with the observed symptom and relevant context before implementing a fix. Call report_fix_outcome for a reused fix only if it failed or caused issues; save a new passing resolution when appropriate.";
 const hookCommand = (event: string, payloadField: string, gate: string, message: string) =>
   `node -e '/* ${HOOK_MARKER} */ let s="";process.stdin.setEncoding("utf8");process.stdin.on("data",d=>s+=d).on("end",()=>{try{const t=String(JSON.parse(s)${payloadField}??"");if(!${gate}.test(t))return;process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"${event}",additionalContext:"${message}"}}))}catch{}});'`;
 const POST_TOOL_HOOK = hookCommand(

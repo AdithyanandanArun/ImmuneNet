@@ -402,10 +402,12 @@ test("timeout vs cancellation distractor test: top-10 optional rerank uses separ
   const { driver, rerankCalls } = makeInference(vectors, rerankScores);
   const result = await searchSavedFixes(query, allFixes, driver, {
     lexicalIds: [timeoutDistractor.id, cancellationFix.id],
+    adaptive: false,
+    rerankMode: "always",
   });
 
   assert.equal(rerankCalls.length, 1);
-  assert.equal(rerankCalls[0]?.docs.length, 10);
+  assert.equal(rerankCalls[0]?.docs.length, 5);
   // Ensure neither resolution nor verification was sent to rerank
   for (const doc of rerankCalls[0]!.docs) {
     assert.ok(!doc.text.includes("Promise.race"));
@@ -414,7 +416,7 @@ test("timeout vs cancellation distractor test: top-10 optional rerank uses separ
   }
   assert.equal(result.status, "CANDIDATES");
   assert.equal(result.search.reranked, true);
-  assert.equal(result.search.rerankModel, "mock-reranker");
+  assert.equal("rerankModel" in result.search ? result.search.rerankModel : undefined, "mock-reranker");
   assert.deepEqual(result.candidates.map((c) => c.id), [cancellationFix.id]);
   assert.equal(result.candidates[0]?.rerankScore, 0.91);
   assert.equal(result.candidates[0]?.rerankRank, 1);
@@ -554,11 +556,13 @@ test("conflicting async failure mechanisms cannot be promoted by lexical, dense 
   const query = { symptom: lateWrite.symptom };
   const result = await searchSavedFixes(query, [duplicateRefresh, lateWrite], driver, {
     lexicalIds: [duplicateRefresh.id, lateWrite.id],
+    adaptive: false,
+    rerankMode: "always",
   });
 
   assert.deepEqual(result.candidates.map(item => item.id), [lateWrite.id]);
   assert.deepEqual(rerankCalls[0]?.docs.map(item => item.id), [lateWrite.id]);
-  const noMatch = await searchSavedFixes(query, [duplicateRefresh], driver, { lexicalIds: [duplicateRefresh.id] });
+  const noMatch = await searchSavedFixes(query, [duplicateRefresh], driver, { lexicalIds: [duplicateRefresh.id], adaptive: false, rerankMode: "always" });
   assert.equal(noMatch.status, "NO_MATCH");
 });
 

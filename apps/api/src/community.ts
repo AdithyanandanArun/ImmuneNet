@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { Pool } from "pg";
 import { canonicalJson, digestJson } from "@immunenet/protocol";
 import { FixSyncError, parseFixEvent, type FixContent, type FixEvent } from "./fix-sync.ts";
+import { inspectContributionSafety } from "./safety.ts";
 
 export interface CommunityFixItem {
   eventId: string;
@@ -36,7 +37,8 @@ const UNSAFE_PATTERNS = [
 
 export function isSafeForCommunitySharing(fix: FixContent): boolean {
   const fields = [fix.title, fix.symptom, fix.context, fix.rootCause ?? "", fix.resolution, fix.verification.check];
-  return !fields.some((value) => UNSAFE_PATTERNS.some((pattern) => pattern.test(value)));
+  if (fields.some((value) => UNSAFE_PATTERNS.some((pattern) => pattern.test(value)))) return false;
+  return inspectContributionSafety(fix).safe;
 }
 
 function inferStack(fix: FixContent): string {

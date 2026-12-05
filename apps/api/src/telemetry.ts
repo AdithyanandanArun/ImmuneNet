@@ -21,14 +21,30 @@ export function recordRequest(request: IncomingMessage, response: ServerResponse
 }
 export function authEvent(event: string) { inc(`auth|${event}`); }
 export function sieEvent(operation: string, status: number) { inc(`sie|${operation}|${status}`); }
+export function sieLatency(operation: string, timing: { authMs: number; upstreamMs: number; cacheHit: boolean }) {
+  counts.set(`sie_latency|upstream|${operation}|sum`, (counts.get(`sie_latency|upstream|${operation}|sum`) ?? 0) + timing.upstreamMs);
+  inc(`sie_latency|upstream|${operation}|count`);
+  counts.set(`sie_latency|auth|${operation}|sum`, (counts.get(`sie_latency|auth|${operation}|sum`) ?? 0) + timing.authMs);
+  inc(`sie_latency|auth|${operation}|count`);
+  inc(`sie_cache|${operation}|${timing.cacheHit ? "hit" : "miss"}`);
+}
+export function dbLatency(route: string, durationMs: number) {
+  counts.set(`db_latency|${route}|sum`, (counts.get(`db_latency|${route}|sum`) ?? 0) + durationMs);
+  inc(`db_latency|${route}|count`);
+}
 export function metrics() {
-  const lines = ["# TYPE immunenet_http_requests_total counter", "# TYPE immunenet_http_request_duration_ms_sum counter", "# TYPE immunenet_http_request_duration_ms_count counter", "# TYPE immunenet_sie_proxy_requests_total counter", "# TYPE immunenet_auth_events_total counter", "# TYPE immunenet_process_uptime_seconds gauge"];
+  const lines = ["# TYPE immunenet_http_requests_total counter", "# TYPE immunenet_http_request_duration_ms_sum counter", "# TYPE immunenet_http_request_duration_ms_count counter", "# TYPE immunenet_sie_proxy_requests_total counter", "# TYPE immunenet_sie_proxy_auth_duration_ms_sum counter", "# TYPE immunenet_sie_proxy_auth_duration_ms_count counter", "# TYPE immunenet_sie_proxy_upstream_duration_ms_sum counter", "# TYPE immunenet_sie_proxy_upstream_duration_ms_count counter", "# TYPE immunenet_sie_proxy_cache_total counter", "# TYPE immunenet_db_duration_ms_sum counter", "# TYPE immunenet_db_duration_ms_count counter", "# TYPE immunenet_auth_events_total counter", "# TYPE immunenet_process_uptime_seconds gauge"];
   for (const [key, value] of counts) {
     const [type, a, b, c] = key.split("|");
     if (type === "http") lines.push(`immunenet_http_requests_total{method="${a}",route="${a ? b : ""}",status="${c}"} ${value}`);
     if (type === "duration" && b === "sum") lines.push(`immunenet_http_request_duration_ms_sum{route="${a}"} ${value}`);
     if (type === "duration" && b === "count") lines.push(`immunenet_http_request_duration_ms_count{route="${a}"} ${value}`);
     if (type === "sie") lines.push(`immunenet_sie_proxy_requests_total{operation="${a}",status="${b}"} ${value}`);
+    if (type === "sie_latency" && c === "sum") lines.push(`immunenet_sie_proxy_${a}_duration_ms_sum{operation="${b}"} ${value}`);
+    if (type === "sie_latency" && c === "count") lines.push(`immunenet_sie_proxy_${a}_duration_ms_count{operation="${b}"} ${value}`);
+    if (type === "sie_cache") lines.push(`immunenet_sie_proxy_cache_total{operation="${a}",result="${b}"} ${value}`);
+    if (type === "db_latency" && b === "sum") lines.push(`immunenet_db_duration_ms_sum{route="${a}"} ${value}`);
+    if (type === "db_latency" && b === "count") lines.push(`immunenet_db_duration_ms_count{route="${a}"} ${value}`);
     if (type === "auth") lines.push(`immunenet_auth_events_total{event="${a}"} ${value}`);
   }
   lines.push(`immunenet_process_uptime_seconds ${(Date.now() - started) / 1000}`);

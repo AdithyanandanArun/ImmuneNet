@@ -97,6 +97,7 @@ export function openFixStore(path: string, sync = false) {
   const selectOne = db.prepare(`SELECT ${columns} ${from} WHERE f.id = ?`);
   const selectAll = db.prepare(`SELECT ${columns} ${from} WHERE (? OR s.retired_reason IS NULL) ORDER BY f.created_at, f.id`);
   const readVector = db.prepare("SELECT vector FROM fix_vectors WHERE fix_id = ? AND model = ?");
+  const readAllVectors = db.prepare("SELECT fix_id, vector FROM fix_vectors WHERE model = ?");
   const writeVector = db.prepare("INSERT OR REPLACE INTO fix_vectors (fix_id, model, vector) VALUES (?, ?, ?)");
   const readEvent = db.prepare("SELECT event_id FROM fix_events WHERE event_id = ?");
   const addEvent = db.prepare("INSERT INTO fix_events(event_id, outbox) VALUES (?, ?)");
@@ -117,6 +118,14 @@ export function openFixStore(path: string, sync = false) {
 
   function putVector(id: string, model: string, vector: Float32Array) {
     writeVector.run(id, model, new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength));
+  }
+
+  function getAllVectors(model: string) {
+    return new Map<string, Float32Array>(readAllVectors.all(model).flatMap(row => {
+      const bytes = row.vector as Uint8Array;
+      return bytes?.byteLength && bytes.byteLength % Float32Array.BYTES_PER_ELEMENT === 0
+        ? [[row.fix_id as string, new Float32Array(Uint8Array.from(bytes).buffer)] as const] : [];
+    }));
   }
 
   function apply(event: FixEvent, enqueue: boolean) {
@@ -197,6 +206,7 @@ export function openFixStore(path: string, sync = false) {
         return new Float32Array(Uint8Array.from(bytes).buffer);
       }
     },
+    getAllVectors,
     putVector,
     mutate(change: Exclude<FixChange, { type: "save" }>, eventId: string = randomUUID()) {
       return transaction(() => {

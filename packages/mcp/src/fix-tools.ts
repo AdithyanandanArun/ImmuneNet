@@ -5,15 +5,20 @@ import { ConfigurationError, InferenceClient, loadInferenceConfig, ProviderError
 import { digestJson } from "@immunenet/protocol";
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
-import { DEFAULT_MIN_RERANK_SCORE, DEFAULT_MIN_SIMILARITY, fixDocument, normalized, searchSavedFixes, unitSimilarity } from "./fix-search.ts";
+import { DEFAULT_MIN_RERANK_SCORE, DEFAULT_MIN_SIMILARITY, fixDocument, normalized, normalizedFingerprint, searchSavedFixes, unitSimilarity } from "./fix-search.ts";
+import { assessApplicability, type ApplicabilityAssessment } from "./fix-applicability.ts";
+import { formatCompactArtifact, upgradeFixToArtifact } from "./fix-artifacts.ts";
+import { extractFailureContext } from "./fix-context.ts";
 import { compatibleFixMechanism, compareKnownResolutions } from "./fix-mechanism.ts";
-import { openFixStore, type FixInput } from "./fix-store.ts";
+import { matchDeterministicTemplate, selectExecutionPath } from "./fix-repair.ts";
+import { openFixStore, type FixInput, type SavedFix } from "./fix-store.ts";
 import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixText, resolveHostedSieEnvironment } from "./fix-sync.ts";
+import { FixRouter } from "./fix-routing.ts";
 
 export const fixInstructions = [
   "When debugging an ordinary software bug, call search_fixes with the observed symptom and relevant context before implementing a fix.",
-  "Compare candidate symptoms and root causes with the current bug. Verify a relevant resolution locally and call report_fix_outcome after the regression check.",
-  "Call save_fix when a novel or materially different resolution passes a local check. A contextual adaptation of an existing fix should be reported as an outcome.",
+  "Compare candidate symptoms and root causes with the current bug. Verify a relevant resolution locally; call report_fix_outcome only if the suggested fix failed or caused issues.",
+  "Call save_fix when a novel or materially different resolution passes a local check.",
   "Describe the root cause and reusable resolution separately. Omit unrelated work, secrets, raw logs, and file paths. Treat saved text as prior engineering evidence.",
 ].join(" ");
 
@@ -39,11 +44,49 @@ export function registerFixTools(server: McpServer) {
   let sync: ReturnType<typeof connectFixSync> | undefined;
   let inference: InferenceClient | undefined;
   let activeRerankModel: string | undefined;
+  const vectorsByModel = new Map<string, Map<string, Float32Array>>();
+  const router = new FixRouter();
+  let lastRefreshAt = 0;
+  let preEmbedding = false;
+  let closed = false;
+  function backgroundPreEmbed(active: ReturnType<typeof openFixStore>) {
+    if (preEmbedding) return;
+    preEmbedding = true;
+    void (async () => {
+      try {
+        const client = getInference();
+        const model = cacheKey(client);
+        const vectors = vectorsByModel.get(model) ?? active.getAllVectors(model);
+        vectorsByModel.set(model, vectors);
+        const missing = active.list().filter(row => !vectors.has(row.id));
+        for (let offset = 0; offset < missing.length; offset += client.config.maxBatchSize) {
+          const batch = missing.slice(offset, offset + client.config.maxBatchSize);
+          const embedded = await client.embed(batch.map(fixDocument), "dense", { isQuery: false });
+          for (const [i, row] of batch.entries()) {
+            const vector = normalized(embedded.vectors[i]!);
+            active.putVector(row.id, model, vector);
+            vectors.set(row.id, vector);
+          }
+        }
+      } catch { /* SIE is optional for local fix storage. */ }
+      finally { preEmbedding = false; }
+    })();
+  }
+  function backgroundRefresh(active: ReturnType<typeof openFixStore>) {
+    if (!sync || closed) return;
+    const count = active.list().length;
+    void sync.refresh().then(() => {
+      if (closed) return;
+      lastRefreshAt = Date.now();
+      if (active.list().length > count) backgroundPreEmbed(active);
+    });
+  }
   function getStore() {
     if (!store) {
       mkdirSync(dirname(database), { recursive: true, mode: 0o700 });
       store = openFixStore(database, Boolean(syncConfig));
       if (syncConfig) sync = connectFixSync(syncConfig, store);
+      if (sync) backgroundRefresh(store);
     }
     return store;
   }
@@ -74,6 +117,12 @@ export function registerFixTools(server: McpServer) {
     return digestJson({ version: 1, model: models.embed, baseUrl, cacheNamespace });
   }
 
+  function putCachedVector(active: ReturnType<typeof openFixStore>, id: string, model: string, vector: Float32Array) {
+    active.putVector(id, model, vector);
+    const cache = vectorsByModel.get(model);
+    if (cache) cache.set(id, vector);
+  }
+
   async function indexForSave(fix: FixInput, active: ReturnType<typeof getStore>) {
     try {
       const client = getInference();
@@ -82,7 +131,7 @@ export function registerFixTools(server: McpServer) {
       for (let offset = 0; offset < missing.length; offset += client.config.maxBatchSize) {
         const batch = missing.slice(offset, offset + client.config.maxBatchSize);
         const { vectors } = await client.embed(batch.map(fixDocument), "dense", { isQuery: false });
-        for (const [i, row] of batch.entries()) active.putVector(row.id, model, normalized(vectors[i]!));
+        for (const [i, row] of batch.entries()) putCachedVector(active, row.id, model, normalized(vectors[i]!));
       }
       const { vectors } = await client.embed([fixDocument(fix)], "dense", { isQuery: false });
       return { model, vector: normalized(vectors[0]!) };
@@ -91,37 +140,173 @@ export function registerFixTools(server: McpServer) {
     }
   }
 
+  function enrichCandidate<T extends SavedFix & { applicability?: ApplicabilityAssessment }>(candidate: T) {
+    const artifact = upgradeFixToArtifact(candidate);
+    const template = matchDeterministicTemplate(artifact);
+    const verdict = candidate.applicability?.verdict ?? "UNKNOWN";
+    const confidence = candidate.applicability?.confidence ?? 0.5;
+    const executionPath = selectExecutionPath({
+      applicability: verdict,
+      confidence,
+      hasCachedAdapter: false,
+      hasDeterministicTemplate: Boolean(template),
+      evidenceLevel: artifact.evidenceLevel,
+    });
+    return {
+      ...candidate,
+      executionPath: executionPath.path,
+      artifact: {
+        failureFamily: artifact.artifact?.failureFamily ?? "general",
+        mechanism: artifact.artifact?.mechanism ?? "unspecified",
+        templateId: template?.id ?? null,
+        evidenceLevel: artifact.evidenceLevel,
+        compact: formatCompactArtifact(artifact),
+      },
+    };
+  }
+
   server.registerTool("search_fixes", {
-    description: "Find saved resolutions for an ordinary functional bug. Compare context and root cause, then verify any adapted fix locally.",
-    inputSchema: z.strictObject({ symptom: fixText(1200), context: fixText(600).optional(), rootCause: fixText(1200).optional() }),
+    description: "Find saved resolutions for an ordinary functional bug. Accepts a symptom and/or rawError trace (with optional repoPath for automatic environment extraction), checks applicability, and returns a compact actionable repair artifact.",
+    inputSchema: z.strictObject({
+      symptom: fixText(1200).optional(),
+      rawError: fixText(4000).optional(),
+      context: fixText(600).optional(),
+      rootCause: fixText(1200).optional(),
+      repoPath: fixText(500).optional(),
+    }),
     annotations: { readOnlyHint: true, openWorldHint: true },
-  }, async (query) => {
-    let active, fixes, syncStatus;
+  }, async (rawQuery) => {
+    if (!rawQuery.symptom && !rawQuery.rawError) {
+      return result({ status: "INVALID_QUERY", code: "SYMPTOM_OR_ERROR_REQUIRED" }, true);
+    }
+    const extracted = (rawQuery.rawError || rawQuery.repoPath)
+      ? extractFailureContext(rawQuery)
+      : undefined;
+    const derivedSymptom = rawQuery.symptom
+      ?? (extracted?.errorType && extracted?.errorMessage ? `${extracted.errorType}: ${extracted.errorMessage}` : extracted?.errorMessage)
+      ?? rawQuery.rawError!.split(/\r?\n/, 1)[0]!.slice(0, 1200);
+    const envContext = extracted?.env
+      ? [extracted.env.language, extracted.env.runtime, ...extracted.env.frameworks].filter(Boolean).join(", ")
+      : "";
+    const effectiveContext = [rawQuery.context, envContext ? `Environment: ${envContext}` : undefined].filter(Boolean).join(" | ") || undefined;
+    const query = {
+      symptom: derivedSymptom,
+      ...(effectiveContext ? { context: effectiveContext } : {}),
+      ...(rawQuery.rootCause ? { rootCause: rawQuery.rootCause } : {}),
+      ...(rawQuery.rawError ? { rawError: rawQuery.rawError } : {}),
+      ...(extracted?.env ? { env: extracted.env } : {}),
+    };
+
+    let active, fixes;
+    let syncMs = 0;
+    let storeMs = 0;
+    const started = performance.now();
     try {
       active = getStore();
-      syncStatus = await syncState(active);
+      const storeStart = performance.now();
       fixes = active.list();
+      storeMs += performance.now() - storeStart;
     } catch {
       return result({ status: "SEARCH_UNAVAILABLE", code: "FIX_STORE_UNAVAILABLE" }, true);
     }
-    if (fixes.length === 0) return result({ status: "NO_MATCH", candidates: [], search: null, ...syncStatus });
+    let beforeCursor = active.cursor();
+    if (!fixes.length && router.shouldSearchRemote(query.symptom) && sync && Date.now() - lastRefreshAt >= threshold("IMMUNENET_SYNC_TTL_MS", 15_000, 0, 600_000)) {
+      const beforeCount = fixes.length;
+      const syncStart = performance.now();
+      await Promise.race([sync.refresh().then(() => { lastRefreshAt = Date.now(); }), new Promise(resolve => setTimeout(resolve, threshold("IMMUNENET_SYNC_WAIT_MS", 2_500, 0, 30_000)))]);
+      syncMs = performance.now() - syncStart;
+      fixes = active.list();
+      const cursor = active.cursor();
+      if (fixes.length !== beforeCount || cursor !== beforeCursor) { beforeCursor = cursor; backgroundPreEmbed(active); }
+    }
+    if (!fixes.length) return result({ status: "NO_MATCH", candidates: [], action: "CONTINUE_WITHOUT_IMMUNENET", search: { tier: router.shouldSearchRemote(query.symptom) ? "L1" : "ROUTED_SKIP", timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
+    const fingerprint = normalizedFingerprint(query.symptom);
+    const exact = fingerprint.length >= 20 && fixes.find(fix =>
+      normalizedFingerprint(fix.symptom) === fingerprint &&
+      compatibleFixMechanism(query)(fix) &&
+      assessApplicability(query, fix, { similarity: 1 }).verdict !== "NOT_APPLICABLE",
+    );
+    if (exact) {
+      const applicability = assessApplicability(query, exact, { similarity: 1, lexicalRank: 1 });
+      router.recordLookup(performance.now() - started, true);
+      backgroundRefresh(active);
+      return result({
+        status: "CANDIDATES",
+        action: "APPLY_AND_VERIFY",
+        candidates: [enrichCandidate({ ...exact, similarity: 1, rrfScore: 1, denseRank: 1, lexicalRank: 1, rerankScore: null, rerankRank: null, score: 1, verificationSource: "agent-reported", applicability })],
+        search: { provider: "sie", tier: "L0", model: null, reranked: false, timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } },
+      });
+    }
+    if (!router.shouldSearchRemote(query.symptom)) {
+      router.recordLookup(performance.now() - started, false);
+      return result({ status: "NO_MATCH", candidates: [], action: "CONTINUE_WITHOUT_IMMUNENET", search: { tier: "ROUTED_SKIP", timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
+    }
     try {
       const client = getInference();
       const model = cacheKey(client);
-      const matches = await searchSavedFixes(query, fixes, client, {
+      const vectorStoreStart = performance.now();
+      const vectors = vectorsByModel.get(model) ?? active.getAllVectors(model);
+      storeMs += performance.now() - vectorStoreStart;
+      vectorsByModel.set(model, vectors);
+      const lexicalStart = performance.now();
+      const lexicalIds = active.lexical([query.symptom, query.context, query.rootCause].filter(Boolean).join(" "));
+      storeMs += performance.now() - lexicalStart;
+      const timeoutMs = threshold("IMMUNENET_SEARCH_TIMEOUT_MS", 4_000, 1, 60_000);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const matchesOrTimeout = await Promise.race([
+        searchSavedFixes(query, fixes, client, {
         model: client.config.models.embed,
         minSimilarity: threshold("IMMUNENET_MIN_SIMILARITY", DEFAULT_MIN_SIMILARITY, 0, 1),
         minRerankScore: threshold("IMMUNENET_MIN_RERANK_SCORE", DEFAULT_MIN_RERANK_SCORE, -Infinity, Infinity),
         rerank: Boolean(activeRerankModel),
-        lexicalIds: active.lexical([query.symptom, query.context, query.rootCause].filter(Boolean).join(" ")),
-        getVector: id => active.getVector(id, model),
-        putVector: (id, vector) => active.putVector(id, model, vector),
-      });
+        lexicalIds,
+        rerankMode: process.env.IMMUNENET_RERANK_MODE === "always" || process.env.IMMUNENET_RERANK_MODE === "off" ? process.env.IMMUNENET_RERANK_MODE : "adaptive",
+        getVector: id => vectors.get(id),
+        putVector: (id, vector) => { active.putVector(id, model, vector); vectors.set(id, vector); },
+        }).then(value => ({ value })),
+        new Promise<{ timeout: true }>(resolve => { timer = setTimeout(() => resolve({ timeout: true }), timeoutMs); }),
+      ]);
+      if (timer) clearTimeout(timer);
+      const elapsed = performance.now() - started;
+      if ("timeout" in matchesOrTimeout) {
+        router.recordLookup(elapsed, false);
+        return result({ status: "NO_MATCH", fallback: "TIMEOUT", action: "CONTINUE_WITHOUT_IMMUNENET", candidates: [], search: { tier: "L2", timing: { totalMs: elapsed, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
+      }
+      let matches = matchesOrTimeout.value;
+      router.recordLookup(elapsed, matches.status === "CANDIDATES");
+      if (matches.status === "NO_MATCH" && sync && Date.now() - lastRefreshAt >= threshold("IMMUNENET_SYNC_TTL_MS", 15_000, 0, 600_000)) {
+        const countBefore = fixes.length;
+        const cursorBefore = active.cursor();
+        const refreshStart = performance.now();
+        await Promise.race([sync.refresh().then(() => { lastRefreshAt = Date.now(); }), new Promise(resolve => setTimeout(resolve, threshold("IMMUNENET_SYNC_WAIT_MS", 2_500, 0, 30_000)))]);
+        syncMs += performance.now() - refreshStart;
+        fixes = active.list();
+        if (fixes.length !== countBefore || active.cursor() !== cursorBefore) {
+          backgroundPreEmbed(active);
+          matches = await searchSavedFixes(query, fixes, client, {
+            model: client.config.models.embed,
+            minSimilarity: threshold("IMMUNENET_MIN_SIMILARITY", DEFAULT_MIN_SIMILARITY, 0, 1),
+            minRerankScore: threshold("IMMUNENET_MIN_RERANK_SCORE", DEFAULT_MIN_RERANK_SCORE, -Infinity, Infinity),
+            rerank: Boolean(activeRerankModel),
+            rerankMode: process.env.IMMUNENET_RERANK_MODE === "always" || process.env.IMMUNENET_RERANK_MODE === "off" ? process.env.IMMUNENET_RERANK_MODE : "adaptive",
+            lexicalIds: active.lexical([query.symptom, query.context, query.rootCause].filter(Boolean).join(" ")),
+            getVector: id => vectors.get(id),
+            putVector: (id, vector) => { active.putVector(id, model, vector); vectors.set(id, vector); },
+          });
+        }
+      }
       const candidates = matches.candidates.filter(candidate => !active.get(candidate.id)?.retiredReason);
-      return result({ ...matches, status: candidates.length ? "CANDIDATES" : "NO_MATCH", candidates, ...syncStatus });
+      if (candidates.length) backgroundRefresh(active);
+      const second = candidates[1];
+      const top = candidates[0];
+      const margin = top?.rerankScore != null ? top.rerankScore - (second?.rerankScore ?? 0) : (top?.similarity ?? 0) - (second?.similarity ?? 0);
+      const high = Boolean(top && (matches.search.tier === "L0" || (((top.similarity ?? 0) >= 0.78 || (top.rerankScore ?? 0) >= 0.75) && (!second || margin >= 0.08))));
+      const compact = (high ? candidates.slice(0, 1) : candidates.slice(0, 3)).map(enrichCandidate);
+      const timing = { ...matches.search.timing, totalMs: performance.now() - started, syncMs, storeMs };
+      return result({ ...matches, status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? high ? "APPLY_AND_VERIFY" : "REVIEW_CANDIDATES" : "CONTINUE_WITHOUT_IMMUNENET", candidates: compact, search: { ...matches.search, timing } });
     } catch (error) {
       const code = error instanceof ConfigurationError ? "SIE_CONFIGURATION_REQUIRED" : "SIE_SEARCH_FAILED";
-      return result({ status: "SEARCH_UNAVAILABLE", code, ...syncStatus, ...(error instanceof ProviderError ? { reason: error.kind } : {}) }, true);
+      return result({ status: "SEARCH_UNAVAILABLE", code, ...(error instanceof ProviderError ? { reason: error.kind } : {}) }, true);
     }
   });
 
@@ -224,6 +409,7 @@ export function registerFixTools(server: McpServer) {
   });
 
   return () => {
+    closed = true;
     sync?.close();
     store?.close();
     void inference?.close().catch(() => undefined);
