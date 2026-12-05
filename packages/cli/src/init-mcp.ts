@@ -74,9 +74,17 @@ const PROMPT_HOOK = hookCommand(
   "/(^|[^a-z])(bug|bugs|fail|fails|failing|failure|error|errors|regression|broken|crash|crashes|exception|traceback)([^a-z]|$)/i",
   PROMPT_MESSAGE,
 );
+// Preemptive immunity hooks (PRE-01..05): both are advisory, bounded, and always exit 0.
+// `immunenet preflight --hook` injects known-failure constraints for implementation requests;
+// `immunenet guard --hook` re-runs protections affected by an edit and reports regressions.
+export const IMMUNITY_HOOK_MARKER = "immunenet:immunity";
+const PREFLIGHT_HOOK = `immunenet preflight --hook # ${IMMUNITY_HOOK_MARKER}`;
+const GUARD_HOOK = `immunenet guard --hook # ${IMMUNITY_HOOK_MARKER}`;
 const HOOK_ENTRIES = [
   { event: "PostToolUse", entry: { matcher: "Bash", hooks: [{ type: "command", command: POST_TOOL_HOOK }] } },
   { event: "UserPromptSubmit", entry: { hooks: [{ type: "command", command: PROMPT_HOOK }] } },
+  { event: "UserPromptSubmit", entry: { hooks: [{ type: "command", command: PREFLIGHT_HOOK, timeout: 10 }] } },
+  { event: "PostToolUse", entry: { matcher: "Edit|Write|MultiEdit", hooks: [{ type: "command", command: GUARD_HOOK, timeout: 120 }] } },
 ] as const;
 
 type Plan = { kind: "unchanged" } | { kind: "write"; next: string } | { kind: "conflict"; reason: string; broken: boolean };
@@ -133,13 +141,14 @@ function planHooks(current: string | undefined): Plan {
   const next: Record<string, unknown> = { ...hooks };
   let added = false;
   for (const { event, entry } of HOOK_ENTRIES) {
-    const existing: unknown = Object.hasOwn(hooks, event) ? hooks[event] : [];
+    const existing: unknown = Object.hasOwn(next, event) ? next[event] : [];
     if (!Array.isArray(existing)) return conflict(`hooks.${event} is not an array`, true);
     const commands = existing.flatMap((item): string[] => isObject(item) && Array.isArray(item.hooks)
       ? item.hooks.flatMap((hook: unknown) => isObject(hook) && typeof hook.command === "string" ? [hook.command] : [])
       : []);
     if (commands.includes(entry.hooks[0].command)) continue;
-    if (commands.some((command) => command.includes(HOOK_MARKER))) {
+    const marker = entry.hooks[0].command.includes(IMMUNITY_HOOK_MARKER) ? IMMUNITY_HOOK_MARKER : HOOK_MARKER;
+    if (commands.some((command) => command.includes(marker))) {
       return conflict(`hooks.${event} already has an ImmuneNet hook with different settings`);
     }
     next[event] = [...existing, entry];

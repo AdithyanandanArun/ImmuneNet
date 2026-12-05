@@ -13,6 +13,7 @@ import { createInferenceClient, inspectEnvironment, loadInferenceConfig, Provide
 import { draftFromManifest, extractSourceClaims, importDraft, importSource, SourceUnavailableError } from "@immunenet/ingest";
 import { startMcpServer } from "@immunenet/mcp";
 import { configureFixSync, resolveHostedSieEnvironment } from "@immunenet/mcp/fix-sync";
+import { runGuardCommand, runImmunityCommand, runPreflightCommand, writeCiWorkflow } from "./immunity.ts";
 import { digestJson, parseManifest } from "@immunenet/protocol";
 import { runAuthCommand } from "./auth.ts";
 import { initMcpOnboarding, inspectAgentConfig, parseMcpClient } from "./init-mcp.ts";
@@ -44,6 +45,12 @@ const help = `Usage: immunenet <command> [options]
   check --lock <immunenet.lock.json>         Run approved checks at the exact repository revision
         [--repo <path>] [--revision <ref>] [--changed --base <ref>] [--json]
   protect --task <text> --vaccine <path>    Suggest relevant checks from local manifests
+  preflight --task <text> [--repo <path>]     Known-failure constraints for an implementation request
+            [--json] [--hook]
+  guard [--repo <path>] [--base <ref>]        Re-run protections from .immunenet/immunity.lock.json
+        [--all] [--json] [--hook]             (exit 0 pass, 1 regression, 2 inconclusive, 3 invalid)
+  immunity list|push|pull [--repo <path>]     Show or sync this repository's verified immunity state
+  init --ci [--repo <path>]                   Add a GitHub Actions gate that runs immunenet guard
   replay <evidence.json>                      Re-run one recorded sandbox run and compare its output
   repair --plan <plan.json>                   Verify a reviewed repair against its witness and checks
   evolve --plan <plan.json>                   Search reviewed mutations and print the JSON result
@@ -320,9 +327,14 @@ async function main(args: string[]): Promise<void> {
           mcp: { type: "boolean" },
           client: { type: "string" },
           hooks: { type: "boolean" },
+          ci: { type: "boolean" },
         },
       });
       if (positionals.length !== 0) throw new Error(usage);
+      if (values.ci) {
+        console.log(JSON.stringify(await writeCiWorkflow(values.repo, Boolean(values.force))));
+        return;
+      }
       if (values.mcp) {
         if (values.force) throw new Error(usage);
         const outcome = await initMcpOnboarding(values.repo, parseMcpClient(values.client), { hooks: Boolean(values.hooks) });
@@ -508,6 +520,18 @@ async function main(args: string[]): Promise<void> {
         console.log(JSON.stringify({ exitCode: 3, reason: "INVALID_CHECK_INPUT", results: [] }));
         process.exitCode = 3;
       }
+      return;
+    }
+    case "preflight": {
+      process.exitCode = await runPreflightCommand(rest);
+      return;
+    }
+    case "guard": {
+      process.exitCode = await runGuardCommand(rest);
+      return;
+    }
+    case "immunity": {
+      process.exitCode = await runImmunityCommand(rest);
       return;
     }
     case "protect": {

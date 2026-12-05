@@ -18,8 +18,9 @@ test("client discovers and inspects the queued cancellation vaccine through stdi
   try {
     const listed = await client.listTools();
     assert.deepEqual(listed.tools.map(({ name }) => name).sort(), [
-      "discover_vaccines", "inspect_vaccine", "list_fixes", "read_check_evidence", "report_fix_outcome",
-      "retire_fix", "run_approved_checks", "save_fix", "search_fixes",
+      "check_protected_changes", "discover_vaccines", "inspect_vaccine", "list_fixes", "preflight_change", "prepare_repair",
+      "read_check_evidence", "report_fix_outcome", "retire_fix", "rollback_repair", "run_approved_checks", "save_fix", "search_fixes",
+      "verify_repair",
     ]);
     const discovery = await client.callTool({ name: "discover_vaccines", arguments: { task: "Queue rejects aborted tasks" } });
     const { suggestions } = discovery.structuredContent as { suggestions: { digest: string; review: string }[] };

@@ -20,6 +20,13 @@ export interface ImmunityEntryV2 {
   environment: { runtime: string; dependencyHash: string };
   watchPaths: string[];
   cachedEvidence?: CachedEvidence;
+  /** Fix-memory protections: the saved fix this entry protects and its executable regression check. */
+  fixId?: string;
+  title?: string;
+  family?: string;
+  check?: { command: string[]; testPaths: string[]; timeoutMs?: number };
+  /** Recorded independent outcomes (NET-03) and applicability refinements (NET-04). */
+  history?: Array<{ at: string; status: "PASS" | "FAIL" | "ERROR"; outputDigest?: string }>;
   // V1 fields carried over so the upgrade is lossless.
   required?: boolean;
   imageId?: string;

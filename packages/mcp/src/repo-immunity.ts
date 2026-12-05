@@ -1,0 +1,397 @@
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  hashSources,
+  invalidateAffectedEntries,
+  isEvidenceValid,
+  recordEvidence,
+  type ImmunityEntryV2,
+  type ImmunityLockV2,
+} from "@immunenet/engine";
+import { digestJson } from "@immunenet/protocol";
+import { runIsolatedRegressionCheck } from "./fix-repair.ts";
+
+/**
+ * Repository immune memory (MEM-01..05, PRE-04/05, FIX-06).
+ *
+ * `.immunenet/immunity.lock.json` is a schema-v2 immunity lock committed with the repository. Each
+ * entry pins a fix (or ad-hoc regression check) to an argv-only command, the files it watches, the
+ * environment hash it was verified under and the last PASS/FAIL evidence. Unchanged sources plus an
+ * unchanged environment reuse cached evidence, so rerunning known protections needs zero frontier tokens.
+ */
+
+export const IMMUNITY_FILE = join(".immunenet", "immunity.lock.json");
+const REPAIR_DIR = join(".immunenet", "repairs");
+const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "requirements.txt",
+  "poetry.lock", "uv.lock", "Pipfile.lock", "go.sum", "Cargo.lock", "Gemfile.lock", "composer.lock"];
+const SHARED_BRANCH = /^(?:main|master|develop|development|trunk|production|release(?:[/-].*)?)$/;
+const HISTORY_LIMIT = 20;
+const MAX_ENTRIES = 500;
+
+export class ImmunityConfigError extends Error {}
+
+export type ProtectionCheck = { command: string[]; testPaths: string[]; timeoutMs?: number };
+
+function sha256(value: string | Buffer) {
+  return `sha256:${createHash("sha256").update(value).digest("hex")}`;
+}
+
+/** Resolves a repository-relative path and rejects anything that escapes the repository. */
+export function repoRelative(repo: string, path: string): string {
+  const root = resolve(repo);
+  const full = resolve(root, path);
+  const rel = relative(root, full);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new ImmunityConfigError(`Path escapes the repository: ${path}`);
+  return rel.split(sep).join("/");
+}
+
+function emptyLock(): ImmunityLockV2 {
+  return { schema_version: 2, vaccines: [] };
+}
+
+function validEntry(value: unknown): value is ImmunityEntryV2 {
+  if (!value || typeof value !== "object") return false;
+  const entry = value as Partial<ImmunityEntryV2>;
+  const states = ["applicable", "protected", "failing", "rejected", "unresolved"];
+  return typeof entry.digest === "string" && states.includes(entry.state as string) &&
+    Array.isArray(entry.watchPaths) && entry.watchPaths.every(path => typeof path === "string") &&
+    typeof entry.environment?.dependencyHash === "string" &&
+    (entry.check === undefined || (Array.isArray(entry.check.command) && entry.check.command.length > 0 &&
+      entry.check.command.every(part => typeof part === "string") && Array.isArray(entry.check.testPaths)));
+}
+
+export function loadImmunity(repo: string): ImmunityLockV2 {
+  const path = join(resolve(repo), IMMUNITY_FILE);
+  if (!existsSync(path)) return emptyLock();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    throw new ImmunityConfigError(`${IMMUNITY_FILE} is not valid JSON`);
+  }
+  const lock = parsed as Partial<ImmunityLockV2>;
+  if (lock?.schema_version !== 2 || !Array.isArray(lock.vaccines) || !lock.vaccines.every(validEntry)) {
+    throw new ImmunityConfigError(`${IMMUNITY_FILE} is not a schema_version 2 immunity lock`);
+  }
+  return lock as ImmunityLockV2;
+}
+
+export function saveImmunity(repo: string, lock: ImmunityLockV2) {
+  const root = resolve(repo);
+  const path = join(root, IMMUNITY_FILE);
+  mkdirSync(dirname(path), { recursive: true });
+  const ignore = join(root, ".immunenet", ".gitignore");
+  if (!existsSync(ignore)) writeFileSync(ignore, "repairs/\n*.tmp\n");
+  const sorted: ImmunityLockV2 = { ...lock, vaccines: [...lock.vaccines].sort((a, b) => a.digest.localeCompare(b.digest)) };
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(sorted, null, 2)}\n`);
+  renameSync(temporary, path);
+}
+
+/** Content hashes for repository paths. Missing files are omitted so `hashSources` marks them absent. */
+export function hashRepoFiles(repo: string, paths: readonly string[]): Record<string, string> {
+  const hashes: Record<string, string> = {};
+  for (const path of paths) {
+    try {
+      hashes[path] = sha256(readFileSync(join(resolve(repo), repoRelative(repo, path))));
+    } catch { /* absent */ }
+  }
+  return hashes;
+}
+
+/** Environment identity: runtime major version plus every dependency lockfile present at the root. */
+export function environmentHash(repo: string): string {
+  const root = resolve(repo);
+  const lockfiles: Record<string, string> = {};
+  for (const name of LOCKFILES) {
+    try { lockfiles[name] = sha256(readFileSync(join(root, name))); } catch { /* absent */ }
+  }
+  return digestJson({ node: process.versions.node.split(".")[0], lockfiles });
+}
+
+function git(repo: string, args: string[]): string | undefined {
+  try {
+    return execFileSync("git", args, { cwd: resolve(repo), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
+  } catch {
+    return undefined;
+  }
+}
+
+/** Working-tree changes against `base` (default HEAD), including untracked files. Empty outside Git. */
+export function gitChangedPaths(repo: string, base = "HEAD"): string[] {
+  const tracked = git(repo, ["diff", "--name-only", "--no-renames", base, "--"]);
+  const untracked = git(repo, ["ls-files", "--others", "--exclude-standard"]);
+  return [...new Set(`${tracked ?? ""}\n${untracked ?? ""}`.split(/\r?\n/).map(line => line.trim()).filter(Boolean))]
+    .filter(path => !path.startsWith(".immunenet/"));
+}
+
+export function currentBranch(repo: string): string | undefined {
+  return git(repo, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim() || undefined;
+}
+
+export function isSharedBranch(branch: string | undefined) {
+  return Boolean(branch && SHARED_BRANCH.test(branch));
+}
+
+export type ProtectInput = {
+  repo: string;
+  digest: string;
+  fixId?: string;
+  title?: string;
+  family?: string;
+  watchPaths: string[];
+  check: ProtectionCheck;
+  result: { passed: boolean; outputDigest: string };
+  required?: boolean;
+};
+
+/** Upserts a protection and records its verification evidence (PASS → protected, FAIL → failing). */
+export function protectInLock(lock: ImmunityLockV2, input: ProtectInput): ImmunityEntryV2 {
+  const watchPaths = [...new Set(input.watchPaths.map(path => repoRelative(input.repo, path)))].sort();
+  const check = { ...input.check, testPaths: input.check.testPaths.map(path => repoRelative(input.repo, path)) };
+  const envHash = environmentHash(input.repo);
+  let entry = lock.vaccines.find(item => item.digest === input.digest);
+  if (!entry) {
+    if (lock.vaccines.length >= MAX_ENTRIES) throw new ImmunityConfigError(`Immunity lock is limited to ${MAX_ENTRIES} entries`);
+    entry = { digest: input.digest, state: "applicable", environment: { runtime: `node${process.versions.node.split(".")[0]}`, dependencyHash: envHash }, watchPaths };
+    lock.vaccines.push(entry);
+  }
+  if (entry.state === "rejected" || entry.state === "unresolved") entry.state = "applicable";
+  entry.watchPaths = watchPaths;
+  entry.environment.dependencyHash = envHash;
+  entry.check = check;
+  entry.required = input.required ?? entry.required ?? true;
+  if (input.fixId) entry.fixId = input.fixId;
+  if (input.title) entry.title = input.title;
+  if (input.family) entry.family = input.family;
+  const sourceHashes = hashRepoFiles(input.repo, watchPaths);
+  recordEvidence(entry, {
+    sourceHash: hashSources(watchPaths, sourceHashes),
+    envHash,
+    artifactDigest: entry.digest,
+    status: input.result.passed ? "PASS" : "FAIL",
+    verifiedAt: new Date().toISOString(),
+    outputDigest: input.result.outputDigest,
+  });
+  pushHistory(entry, input.result.passed ? "PASS" : "FAIL", input.result.outputDigest);
+  return entry;
+}
+
+function pushHistory(entry: ImmunityEntryV2, status: "PASS" | "FAIL" | "ERROR", outputDigest?: string) {
+  entry.history = [...(entry.history ?? []), { at: new Date().toISOString(), status, ...(outputDigest ? { outputDigest } : {}) }].slice(-HISTORY_LIMIT);
+}
+
+/** Entries whose watched files differ from the sources their last evidence was recorded against. */
+export function driftedSinceEvidence(repo: string, lock: ImmunityLockV2): string[] {
+  return lock.vaccines.filter(entry => entry.cachedEvidence && entry.watchPaths.length > 0 &&
+    entry.cachedEvidence.sourceHash !== hashSources(entry.watchPaths, hashRepoFiles(repo, entry.watchPaths)))
+    .map(entry => entry.digest);
+}
+
+export type GuardStatus = "PASS" | "FAIL" | "INCONCLUSIVE" | "CACHED_PASS" | "SKIPPED";
+export type GuardResult = {
+  digest: string;
+  fixId?: string;
+  title?: string;
+  required: boolean;
+  affected: boolean;
+  status: GuardStatus;
+  reason?: string;
+  durationMs?: number;
+  outputDigest?: string;
+  outputTail?: string;
+};
+
+export type GuardOptions = {
+  repo: string;
+  base?: string;
+  /** Re-run every check even when cached evidence is still valid. */
+  all?: boolean;
+  /** Run only the entries whose watched paths changed (cached evidence still applies to the rest). */
+  affectedOnly?: boolean;
+  digests?: string[];
+  changedPaths?: string[];
+  timeoutMs?: number;
+};
+
+/**
+ * PRE-05 / PRE-06: independently re-executes protections after a change. Exit codes match `immunenet check`:
+ * 0 pass, 1 confirmed violation, 2 required check inconclusive, 3 invalid configuration.
+ */
+export async function runGuard(options: GuardOptions) {
+  const repo = resolve(options.repo);
+  let lock: ImmunityLockV2;
+  try {
+    lock = loadImmunity(repo);
+  } catch (error) {
+    return { exitCode: 3 as const, reason: error instanceof Error ? error.message : "INVALID_IMMUNITY_LOCK", results: [] as GuardResult[], changedPaths: [] as string[], invalidated: [] as string[] };
+  }
+  const changedPaths = options.changedPaths ?? gitChangedPaths(repo, options.base);
+  const envHash = environmentHash(repo);
+  const changed = new Set(changedPaths);
+  const results: GuardResult[] = [];
+  for (const entry of lock.vaccines) {
+    if (options.digests && !options.digests.includes(entry.digest) && !(entry.fixId && options.digests.includes(entry.fixId))) continue;
+    const required = entry.required ?? true;
+    const hashes = hashRepoFiles(repo, entry.watchPaths);
+    const drifted = Boolean(entry.cachedEvidence && entry.cachedEvidence.sourceHash !== hashSources(entry.watchPaths, hashes));
+    const affected = drifted || entry.watchPaths.length === 0 || entry.watchPaths.some(path => changed.has(path));
+    const identity = { digest: entry.digest, ...(entry.fixId ? { fixId: entry.fixId } : {}), ...(entry.title ? { title: entry.title } : {}), required, affected };
+    if (entry.state === "rejected" || entry.state === "unresolved" || !entry.check) {
+      results.push({ ...identity, status: "SKIPPED", reason: entry.check ? entry.state.toUpperCase() : "NO_EXECUTABLE_CHECK" });
+      continue;
+    }
+    if (!options.all && isEvidenceValid(entry, hashes, envHash)) {
+      results.push({ ...identity, status: "CACHED_PASS", reason: "SOURCES_AND_ENVIRONMENT_UNCHANGED" });
+      continue;
+    }
+    if (options.affectedOnly && !affected && entry.state !== "failing") {
+      results.push({ ...identity, status: "SKIPPED", reason: "UNAFFECTED" });
+      continue;
+    }
+    // Sources or environment changed since the last evidence: invalidate before re-verifying.
+    invalidateAffectedEntries({ schema_version: 2, vaccines: [entry] }, entry.watchPaths, envHash);
+    let missingTests = false;
+    for (const path of entry.check.testPaths) if (!existsSync(join(repo, path))) missingTests = true;
+    if (missingTests) {
+      pushHistory(entry, "ERROR");
+      results.push({ ...identity, status: "INCONCLUSIVE", reason: "TEST_FILE_MISSING" });
+      continue;
+    }
+    const run = await runIsolatedRegressionCheck({
+      cwd: repo,
+      command: entry.check.command,
+      readOnlyTestPaths: entry.check.testPaths.map(path => join(repo, path)),
+      timeoutMs: entry.check.timeoutMs ?? options.timeoutMs ?? 120_000,
+    });
+    const outputTail = (run.stderrTail || run.stdoutTail).slice(-600);
+    if (run.exitCode === null) {
+      pushHistory(entry, "ERROR", run.outputDigest);
+      results.push({ ...identity, status: "INCONCLUSIVE", reason: "COMMAND_DID_NOT_COMPLETE", durationMs: run.durationMs, outputTail });
+      continue;
+    }
+    if (!run.testIntegrityOk) {
+      pushHistory(entry, "ERROR", run.outputDigest);
+      results.push({ ...identity, status: "INCONCLUSIVE", reason: "TEST_FILES_MODIFIED_DURING_RUN", durationMs: run.durationMs });
+      continue;
+    }
+    recordEvidence(entry, {
+      sourceHash: hashSources(entry.watchPaths, hashes), envHash, artifactDigest: entry.digest,
+      status: run.passed ? "PASS" : "FAIL", verifiedAt: new Date().toISOString(), outputDigest: run.outputDigest,
+    });
+    pushHistory(entry, run.passed ? "PASS" : "FAIL", run.outputDigest);
+    results.push({ ...identity, status: run.passed ? "PASS" : "FAIL", durationMs: run.durationMs, outputDigest: run.outputDigest, ...(run.passed ? {} : { outputTail }) });
+  }
+  saveImmunity(repo, lock);
+  let exitCode: 0 | 1 | 2 | 3 = 0;
+  for (const result of results) {
+    if (!result.required) continue;
+    if (result.status === "INCONCLUSIVE") exitCode = 2;
+    else if (result.status === "FAIL" && exitCode === 0) exitCode = 1;
+  }
+  return { exitCode, results, changedPaths, invalidated: results.filter(r => r.status !== "CACHED_PASS" && r.status !== "SKIPPED").map(r => r.digest) };
+}
+
+// --- Repair snapshots with rollback (FIX-06) ---
+
+type Snapshot = { id: string; createdAt: string; fixId?: string; files: Record<string, string | null> };
+
+function snapshotPath(repo: string, id: string) {
+  if (!/^[a-f0-9-]{36}$/.test(id)) throw new ImmunityConfigError("Invalid repairId");
+  return join(resolve(repo), REPAIR_DIR, `${id}.json`);
+}
+
+export function snapshotFiles(repo: string, files: readonly string[], fixId?: string): Snapshot {
+  const id = randomUUID();
+  const contents: Record<string, string | null> = {};
+  for (const file of files) {
+    const rel = repoRelative(repo, file);
+    try { contents[rel] = readFileSync(join(resolve(repo), rel), "utf8"); } catch { contents[rel] = null; }
+  }
+  const snapshot: Snapshot = { id, createdAt: new Date().toISOString(), ...(fixId ? { fixId } : {}), files: contents };
+  const path = snapshotPath(repo, id);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const ignore = join(resolve(repo), ".immunenet", ".gitignore");
+  if (!existsSync(ignore)) writeFileSync(ignore, "repairs/\n*.tmp\n");
+  writeFileSync(path, JSON.stringify(snapshot), { mode: 0o600 });
+  chmodSync(path, 0o600);
+  return snapshot;
+}
+
+export function readSnapshot(repo: string, id: string): Snapshot | undefined {
+  try {
+    return JSON.parse(readFileSync(snapshotPath(repo, id), "utf8")) as Snapshot;
+  } catch {
+    return undefined;
+  }
+}
+
+export function restoreSnapshot(repo: string, id: string): string[] | undefined {
+  const snapshot = readSnapshot(repo, id);
+  if (!snapshot) return undefined;
+  const restored: string[] = [];
+  for (const [rel, content] of Object.entries(snapshot.files)) {
+    const full = join(resolve(repo), repoRelative(repo, rel));
+    if (content === null) {
+      if (existsSync(full)) { unlinkSync(full); restored.push(rel); }
+    } else {
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+      restored.push(rel);
+    }
+  }
+  return restored;
+}
+
+/** Unified diff of the snapshot files against the working tree, produced by `git diff --no-index`. */
+export function diffSinceSnapshot(repo: string, id: string): string | undefined {
+  const snapshot = readSnapshot(repo, id);
+  if (!snapshot) return undefined;
+  const scratch = mkdtempSync(join(tmpdir(), "immunenet-diff-"));
+  try {
+    const parts: string[] = [];
+    for (const [rel, content] of Object.entries(snapshot.files)) {
+      const before = join(scratch, "a");
+      writeFileSync(before, content ?? "");
+      const current = join(resolve(repo), rel);
+      const after = existsSync(current) ? current : join(scratch, "empty");
+      if (!existsSync(current)) writeFileSync(after, "");
+      try {
+        execFileSync("git", ["diff", "--no-index", "--no-color", "--", before, after], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      } catch (error) {
+        const out = String((error as { stdout?: string }).stdout ?? "");
+        if (out) parts.push(out.replace(/^diff --git .*$/m, `diff --git a/${rel} b/${rel}`)
+          .replace(/^--- .*$/m, `--- a/${rel}`).replace(/^\+\+\+ .*$/m, `+++ b/${rel}`));
+      }
+    }
+    return parts.join("");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+export function removeSnapshot(repo: string, id: string) {
+  rmSync(snapshotPath(repo, id), { force: true });
+}
+
+/** Primary language of a repository from its root manifests (used to filter preflight constraints). */
+export function detectRepoLanguage(repo: string): string | undefined {
+  const root = resolve(repo);
+  const has = (name: string) => existsSync(join(root, name));
+  if (has("package.json") || has("tsconfig.json") || has("deno.json")) return "javascript";
+  if (has("pyproject.toml") || has("requirements.txt") || has("setup.py")) return "python";
+  if (has("go.mod")) return "go";
+  if (has("Cargo.toml")) return "rust";
+  if (has("pom.xml") || has("build.gradle") || has("build.gradle.kts")) return "java";
+  if (has("Gemfile")) return "ruby";
+  return undefined;
+}
+
+/** Local fix database path shared by the MCP server and CLI helpers. */
+export function fixDatabasePath(env: NodeJS.ProcessEnv, namespace?: string) {
+  const localPath = resolve(env.IMMUNENET_FIX_DB?.trim() || join(homedir(), ".immunenet", "fixes.sqlite3"));
+  return namespace ? `${localPath}.team-${namespace}` : localPath;
+}

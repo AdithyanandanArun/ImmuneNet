@@ -309,10 +309,13 @@ test("init --mcp --hooks preserves unrelated settings and existing hooks", async
     assert.deepEqual(merged.permissions, original.permissions);
     assert.equal(merged.model, "opus");
     assert.deepEqual(merged.hooks.PreToolUse, original.hooks.PreToolUse);
-    assert.equal(merged.hooks.PostToolUse?.length, 2);
+    assert.equal(merged.hooks.PostToolUse?.length, 3);
     assert.deepEqual(merged.hooks.PostToolUse?.[0], original.hooks.PostToolUse[0]);
     assert.deepEqual(merged.hooks.PostToolUse?.[1], postToolUseEntry(merged.hooks.PostToolUse![1]!.hooks[0]!.command));
-    assert.equal(merged.hooks.UserPromptSubmit?.length, 1);
+    assert.equal(merged.hooks.PostToolUse?.[2]?.matcher, "Edit|Write|MultiEdit");
+    assert.match(merged.hooks.PostToolUse![2]!.hooks[0]!.command, /^immunenet guard --hook/);
+    assert.equal(merged.hooks.UserPromptSubmit?.length, 2);
+    assert.match(merged.hooks.UserPromptSubmit![1]!.hooks[0]!.command, /^immunenet preflight --hook/);
 
     const before = await readFile(join(directory, settingsPath), "utf8");
     assert.equal(cli("init", "--mcp", "--repo", directory, "--client", "claude", "--hooks").status, 0);
@@ -401,5 +404,49 @@ test("generated hooks nudge only for relevant events and never block or fail", a
     const unrelated = runHook(promptCommand, JSON.stringify({ prompt: "add a dark theme to the settings page" }));
     assert.equal(unrelated.status, 0, unrelated.stderr);
     assert.equal(unrelated.stdout, "");
+  });
+});
+
+test("preflight and guard CLI hooks inject constraints and report regressions without blocking", async () => {
+  await withRepository(async (directory) => {
+    const { execFileSync } = await import("node:child_process");
+    await mkdir(join(directory, "src"), { recursive: true });
+    await mkdir(join(directory, "test"), { recursive: true });
+    await writeFile(join(directory, "src/value.mjs"), "export const value = 1;\n");
+    await writeFile(join(directory, "test/value.test.mjs"), `import assert from "node:assert/strict";\nimport test from "node:test";\nimport { value } from "../src/value.mjs";\ntest("value", () => assert.equal(value, 1));\n`);
+    await mkdir(join(directory, ".immunenet"), { recursive: true });
+    await writeFile(join(directory, ".immunenet/immunity.lock.json"), JSON.stringify({
+      schema_version: 2,
+      vaccines: [{
+        digest: "value-protection", title: "Retry cancellation keeps value stable", family: "retry", state: "applicable",
+        environment: { runtime: "node", dependencyHash: "unknown" }, watchPaths: ["src/value.mjs"],
+        check: { command: [process.execPath, "--test", "test/value.test.mjs"], testPaths: ["test/value.test.mjs"] },
+      }],
+    }));
+    execFileSync("git", ["init", "-q"], { cwd: directory });
+
+    const guard = cli("guard", "--repo", directory, "--json");
+    assert.equal(guard.status, 0, guard.stderr);
+    assert.equal(JSON.parse(guard.stdout).results[0].status, "PASS");
+    assert.equal(JSON.parse(cli("guard", "--repo", directory, "--json").stdout).results[0].status, "CACHED_PASS");
+
+    await writeFile(join(directory, "src/value.mjs"), "export const value = 2;\n");
+    const hook = spawnSync(process.execPath, [executable, "guard", "--hook"], {
+      input: JSON.stringify({ cwd: directory, tool_input: { file_path: join(directory, "src/value.mjs") } }), encoding: "utf8",
+    });
+    assert.equal(hook.status, 0, hook.stderr);
+    assert.ok(hook.stdout, `guard hook printed nothing: ${hook.stderr}`);
+    assert.match(JSON.parse(hook.stdout).hookSpecificOutput.additionalContext, /broke protected behavior/);
+    assert.equal(cli("guard", "--repo", directory).status, 1);
+
+    const preflight = spawnSync(process.execPath, [executable, "preflight", "--hook"], {
+      input: JSON.stringify({ cwd: directory, prompt: "Add retry with backoff to the value loader" }), encoding: "utf8",
+    });
+    assert.equal(preflight.status, 0);
+    assert.match(JSON.parse(preflight.stdout).hookSpecificOutput.additionalContext, /Preemptive immunity/);
+
+    const ci = cli("init", "--ci", "--repo", directory);
+    assert.equal(JSON.parse(ci.stdout).status, "created");
+    assert.match(await readFile(join(directory, ".github/workflows/immunenet-guard.yml"), "utf8"), /immunenet@latest guard --json/);
   });
 });

@@ -19,6 +19,8 @@
   "exports": {
     ".": "./src/server.ts",
     "./fix-sync": "./src/fix-sync.ts",
-    "./auth-store": "./src/auth-store.ts"
+    "./auth-store": "./src/auth-store.ts",
+    "./repo-immunity": "./src/repo-immunity.ts",
+    "./fix-store": "./src/fix-store.ts"
   }
 }

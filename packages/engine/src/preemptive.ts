@@ -38,6 +38,21 @@ const FAMILIES: ReadonlyArray<{ family: string; cue: RegExp }> = [
   { family: "esm-env", cue: /\besm\b|commonjs|require\(|dotenv|process\.env|environment variable|import\.meta/ },
 ];
 
+// Language cues so a JavaScript request is not handed constraints learned from, say, a Python library.
+const LANGUAGES: ReadonlyArray<{ language: string; cue: RegExp }> = [
+  { language: "python", cue: /\.py\b|\bpython|\bpytest\b|\bdjango\b|\bflask\b|\bpip\b|asyncio|urllib3|\bsqlalchemy\b/ },
+  { language: "go", cue: /\.go\b|\bgolang\b|\bgoroutine|\bgo\.mod\b/ },
+  { language: "rust", cue: /\.rs\b|\brust\b|\bcargo\b|\btokio\b/ },
+  { language: "java", cue: /\.java\b|\bjava\b|\bmaven\b|\bgradle\b|\bspring\b|\bkotlin\b/ },
+  { language: "ruby", cue: /\.rb\b|\bruby\b|\brails\b|\bgem\b/ },
+  { language: "javascript", cue: /\.(?:m|c)?[jt]sx?\b|\bnode(?:\.js)?\b|\bnpm\b|\btypescript\b|\bjavascript\b|\breact\b|\bpromise|\bjest\b|\bvitest\b|\bdeno\b/ },
+];
+
+export function detectLanguages(text: string): Set<string> {
+  const lower = text.toLowerCase();
+  return new Set(LANGUAGES.filter(({ cue }) => cue.test(lower)).map(({ language }) => language));
+}
+
 const STOP = new Set([
   "the", "and", "with", "for", "add", "use", "make", "support", "new", "from", "that", "this", "into",
   "all", "per", "via", "each", "its", "our", "your", "not", "are", "was", "when", "then", "should", "must",
@@ -88,9 +103,11 @@ function formatPromptInjection(matched: readonly PreemptiveConstraint[]): string
 export function analyzeImplementationRequest(
   request: string,
   candidates: ReadonlyArray<PreemptiveCandidate>,
-  options: { maxConstraints?: number } = {},
+  options: { maxConstraints?: number; language?: string; boostIds?: ReadonlySet<string> } = {},
 ): { matched: PreemptiveConstraint[]; promptInjection: string } {
   const maxConstraints = options.maxConstraints ?? 3;
+  const requestLanguages = detectLanguages(request);
+  const language = options.language ?? (requestLanguages.size === 1 ? [...requestLanguages][0] : undefined);
   const requestFamilies = detectFamilies(request);
   const requestTokens = tokenize(request);
   const scored: PreemptiveConstraint[] = [];
@@ -100,12 +117,17 @@ export function analyzeImplementationRequest(
       candidate.title, candidate.symptom, candidate.context, candidate.rootCause ?? "",
       candidate.resolution, candidate.verification.check,
     ].join(" ");
+    const boosted = options.boostIds?.has(candidate.id) ?? false;
+    if (language && !boosted) {
+      const languages = detectLanguages(text);
+      if (languages.size > 0 && !languages.has(language)) continue;
+    }
     const families = detectFamilies(text);
     const sharedFamilies = [...families].filter((family) => requestFamilies.has(family));
     const candidateTokens = tokenize(text);
     let overlap = 0;
     for (const token of requestTokens) if (candidateTokens.has(token)) overlap++;
-    const score = sharedFamilies.length * 2 + Math.min(overlap, 4) * 0.5;
+    const score = sharedFamilies.length * 2 + Math.min(overlap, 4) * 0.5 + (boosted && sharedFamilies.length ? 2 : 0);
     if (score < MIN_SCORE) continue;
     scored.push({
       id: candidate.id,

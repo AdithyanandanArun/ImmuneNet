@@ -177,6 +177,11 @@ export class AdapterCache {
     chmodSync(this.path, 0o600);
   }
 
+  /** Returns the stored record without validating source hashes. */
+  peek(artifactDigest: string): AdapterRecord | undefined {
+    return this.readState().records[this.key(artifactDigest)];
+  }
+
   getValidAdapter(
     artifactDigest: string,
     currentFileHashes: Record<string, string>,
@@ -252,6 +257,8 @@ function cleanEnvironment(source: NodeJS.ProcessEnv = process.env): Record<strin
   for (const [key, value] of Object.entries(source)) {
     if (value === undefined) continue;
     if (/^AWS_/i.test(key)) continue;
+    // A parent test runner's context makes nested `node --test` report upstream and exit 0 regardless of failures.
+    if (key === "NODE_TEST_CONTEXT" || key === "NODE_OPTIONS") continue;
     if (/(?:^|_)(?:TOKEN|KEY|SECRET|PASSWORD|CREDENTIALS?)$/i.test(key)) continue;
     env[key] = value;
   }

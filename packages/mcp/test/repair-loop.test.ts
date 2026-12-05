@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { runGuard } from "../src/repo-immunity.ts";
+
+const buggy = `const inflight = new Map();
+export async function load(key, fetcher) {
+  return fetcher(key);
+}
+`;
+const fixed = `const inflight = new Map();
+export async function load(key, fetcher) {
+  if (inflight.has(key)) return inflight.get(key);
+  const pending = Promise.resolve().then(() => fetcher(key)).finally(() => inflight.delete(key));
+  inflight.set(key, pending);
+  return pending;
+}
+`;
+const regression = `import assert from "node:assert/strict";
+import test from "node:test";
+import { load } from "../src/cache.mjs";
+test("concurrent loads share one in-flight fetch", async () => {
+  let calls = 0;
+  const fetcher = async () => { calls += 1; await new Promise(r => setTimeout(r, 5)); return calls; };
+  await Promise.all([load("a", fetcher), load("a", fetcher)]);
+  assert.equal(calls, 1);
+});
+`;
+
+function makeRepo() {
+  const repo = mkdtempSync(join(tmpdir(), "immunenet-repair-repo-"));
+  execFileSync("git", ["init", "-q", "-b", "feature/dedupe"], { cwd: repo });
+  execFileSync("mkdir", ["-p", "src", "test"], { cwd: repo });
+  writeFileSync(join(repo, "src/cache.mjs"), buggy);
+  writeFileSync(join(repo, "test/cache.test.mjs"), regression);
+  writeFileSync(join(repo, "package-lock.json"), "{}\n");
+  execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "add", "."], { cwd: repo });
+  execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "init"], { cwd: repo });
+  return repo;
+}
+
+test("prepare → verify → protect → guard → rollback loop over MCP stdio", async () => {
+  const home = mkdtempSync(join(tmpdir(), "immunenet-repair-home-"));
+  const repo = makeRepo();
+  const executable = fileURLToPath(new URL("../src/server.ts", import.meta.url));
+  const client = new Client({ name: "immunenet-repair-test", version: "1.0.0" });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [executable],
+    env: { IMMUNENET_FIX_DB: join(home, "fixes.sqlite3"), SIE_BASE_URL: "", SIE_API_KEY: "", IMMUNENET_API_URL: "", IMMUNENET_API_TOKEN: "", IMMUNENET_NO_AUTH_FILE: "1", PATH: process.env.PATH ?? "" },
+  }));
+  const call = async (name: string, args: Record<string, unknown>) =>
+    (await client.callTool({ name, arguments: args })).structuredContent as Record<string, any>;
+  try {
+    const saved = await call("save_fix", {
+      title: "Deduplicate concurrent cache loads",
+      symptom: "Concurrent cache loads for the same key run the fetcher twice instead of sharing one in-flight request.",
+      context: "JavaScript async cache with promises",
+      rootCause: "No per-key in-flight map, so parallel callers each start a fetch.",
+      resolution: "Track each in-flight load in a per-key map and delete the entry in finally when it settles.",
+      verification: { check: "concurrent loads share one in-flight fetch", outcome: "passed" },
+    });
+    const fixId = saved.id as string;
+
+    const preflight = await call("preflight_change", { request: "Add a concurrent async cache loader with in-flight dedupe", repoPath: repo });
+    assert.equal(preflight.status, "CONSTRAINTS");
+    assert.match(preflight.promptInjection, /Preemptive immunity/);
+
+    const prepared = await call("prepare_repair", { fixId, repoPath: repo, targetFiles: ["src/cache.mjs"], symbol: "load" });
+    assert.equal(prepared.status, "READY");
+    assert.match(prepared.repairId, /^[a-f0-9-]{36}$/);
+
+    const command = [process.execPath, "--test", "test/cache.test.mjs"];
+    const failing = await call("verify_repair", { repoPath: repo, repairId: prepared.repairId, command, testPaths: ["test/cache.test.mjs"] });
+    assert.equal(failing.status, "FAIL");
+
+    writeFileSync(join(repo, "src/cache.mjs"), fixed);
+    const passing = await call("verify_repair", { repoPath: repo, repairId: prepared.repairId, command, testPaths: ["test/cache.test.mjs"] });
+    assert.equal(passing.status, "PASS");
+    assert.equal(passing.approval, "NOT_REQUIRED");
+    assert.equal(passing.protection, fixId);
+    assert.deepEqual(passing.changedFiles, ["src/cache.mjs"]);
+
+    const lock = JSON.parse(readFileSync(join(repo, ".immunenet/immunity.lock.json"), "utf8"));
+    assert.equal(lock.vaccines[0].state, "protected");
+    assert.equal(lock.vaccines[0].fixId, fixId);
+
+    // MEM-03/04: the verified adapter and cached evidence promote the next lookup to zero-token reuse.
+    const again = await call("search_fixes", { symptom: "Concurrent cache loads for the same key run the fetcher twice instead of sharing one in-flight request.", repoPath: repo });
+    assert.equal(again.candidates[0].repoProtection, "PROTECTED");
+    assert.equal(again.candidates[0].artifact.evidenceLevel, "independently-verified");
+    assert.ok(again.candidates[0].cachedAdapter);
+    assert.equal(again.candidates[0].rrfScore, undefined, "internal ranking fields stay server-side");
+
+    const cached = await runGuard({ repo });
+    assert.equal(cached.exitCode, 0);
+    assert.equal(cached.results[0]!.status, "CACHED_PASS");
+
+    // PRE-04/05: a regression on the protected file is detected and independently re-executed.
+    writeFileSync(join(repo, "src/cache.mjs"), buggy);
+    const touched = await call("check_protected_changes", { repoPath: repo });
+    assert.equal(touched.status, "PROTECTED_CHANGES");
+    const guarded = await call("check_protected_changes", { repoPath: repo, run: true });
+    assert.equal(guarded.status, "FAIL");
+    assert.equal(guarded.exitCode, 1);
+
+    // FIX-06: rollback restores the pre-repair snapshot.
+    writeFileSync(join(repo, "src/cache.mjs"), fixed);
+    const second = await call("prepare_repair", { fixId, repoPath: repo, targetFiles: ["src/cache.mjs"] });
+    writeFileSync(join(repo, "src/cache.mjs"), "broken");
+    const rolled = await call("rollback_repair", { repoPath: repo, repairId: second.repairId });
+    assert.equal(rolled.status, "ROLLED_BACK");
+    assert.equal(readFileSync(join(repo, "src/cache.mjs"), "utf8"), fixed);
+    assert.equal((await runGuard({ repo })).exitCode, 0);
+
+    // Shared branches require explicit approval before committing.
+    execFileSync("git", ["checkout", "-q", "-b", "main"], { cwd: repo });
+    const onMain = await call("verify_repair", { repoPath: repo, command, testPaths: ["test/cache.test.mjs"], fixId });
+    assert.equal(onMain.approval, "REQUIRED_BEFORE_COMMIT");
+
+    const escape = await client.callTool({ name: "prepare_repair", arguments: { fixId, repoPath: repo, targetFiles: ["../outside.js"] } });
+    assert.equal(escape.isError, true);
+    assert.ok(!existsSync(join(repo, "..", "outside.js")));
+  } finally {
+    await client.close();
+    rmSync(home, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("guard reports invalid locks as configuration errors and missing tests as inconclusive", async () => {
+  const repo = makeRepo();
+  try {
+    execFileSync("mkdir", ["-p", ".immunenet"], { cwd: repo });
+    writeFileSync(join(repo, ".immunenet/immunity.lock.json"), "{");
+    assert.equal((await runGuard({ repo })).exitCode, 3);
+    writeFileSync(join(repo, ".immunenet/immunity.lock.json"), JSON.stringify({
+      schema_version: 2,
+      vaccines: [{ digest: "manual", state: "applicable", environment: { runtime: "node", dependencyHash: "x" }, watchPaths: ["src/cache.mjs"], check: { command: [process.execPath, "--test", "test/missing.test.mjs"], testPaths: ["test/missing.test.mjs"] } }],
+    }));
+    const result = await runGuard({ repo });
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.results[0]!.reason, "TEST_FILE_MISSING");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

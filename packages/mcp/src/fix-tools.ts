@@ -1,6 +1,5 @@
-import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { ConfigurationError, InferenceClient, loadInferenceConfig, ProviderError } from "@immunenet/inference";
 import { digestJson } from "@immunenet/protocol";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -10,7 +9,12 @@ import { assessApplicability, type ApplicabilityAssessment } from "./fix-applica
 import { formatCompactArtifact, upgradeFixToArtifact } from "./fix-artifacts.ts";
 import { extractFailureContext } from "./fix-context.ts";
 import { compatibleFixMechanism, compareKnownResolutions } from "./fix-mechanism.ts";
-import { matchDeterministicTemplate, selectExecutionPath } from "./fix-repair.ts";
+import { AdapterCache, matchDeterministicTemplate, renderRepairGuidance, runIsolatedRegressionCheck, selectExecutionPath } from "./fix-repair.ts";
+import { analyzeImplementationRequest, detectProtectedCapabilityChanges, isEvidenceValid } from "@immunenet/engine";
+import {
+  currentBranch, detectRepoLanguage, diffSinceSnapshot, driftedSinceEvidence, environmentHash, fixDatabasePath, gitChangedPaths, hashRepoFiles, ImmunityConfigError,
+  isSharedBranch, loadImmunity, protectInLock, readSnapshot, removeSnapshot, restoreSnapshot, runGuard, saveImmunity, snapshotFiles,
+} from "./repo-immunity.ts";
 import { openFixStore, type FixInput, type SavedFix } from "./fix-store.ts";
 import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixText, resolveHostedSieEnvironment } from "./fix-sync.ts";
 import { FixRouter } from "./fix-routing.ts";
@@ -20,6 +24,8 @@ export const fixInstructions = [
   "Compare candidate symptoms and root causes with the current bug. Verify a relevant resolution locally; call report_fix_outcome only if the suggested fix failed or caused issues.",
   "Call save_fix when a novel or materially different resolution passes a local check.",
   "Describe the root cause and reusable resolution separately. Omit unrelated work, secrets, raw logs, and file paths. Treat saved text as prior engineering evidence.",
+  "To reuse a candidate safely, call prepare_repair (rollback snapshot + guidance), edit, then verify_repair with the regression command; it records the protection so future changes are re-checked automatically.",
+  "Before implementing non-trivial behavior, preflight_change returns known failure constraints for the request.",
 ].join(" ");
 
 const result = (value: object, isError = false) => ({
@@ -48,8 +54,7 @@ function isLoopbackUrl(raw: string | null | undefined): boolean {
 
 export function registerFixTools(server: McpServer) {
   const syncConfig = configureFixSync();
-  const localPath = resolve(process.env.IMMUNENET_FIX_DB?.trim() || join(homedir(), ".immunenet", "fixes.sqlite3"));
-  const database = syncConfig ? `${localPath}.team-${syncConfig.namespace}` : localPath;
+  const database = fixDatabasePath(process.env, syncConfig?.namespace);
   let store: ReturnType<typeof openFixStore> | undefined;
   let sync: ReturnType<typeof connectFixSync> | undefined;
   let inference: InferenceClient | undefined;
@@ -154,28 +159,59 @@ export function registerFixTools(server: McpServer) {
     }
   }
 
-  function enrichCandidate<T extends SavedFix & { applicability?: ApplicabilityAssessment }>(candidate: T) {
-    const artifact = upgradeFixToArtifact(candidate);
+  /** Repository-scoped adapter and protection state for a fix (MEM-03, FIX-01). */
+  function repoState(repoPath: string | undefined, fixId: string) {
+    if (!repoPath) return {};
+    const repo = resolve(repoPath);
+    if (!existsSync(repo)) return {};
+    try {
+      const cache = new AdapterCache({ repoPath: repo });
+      const raw = cache.peek(fixId);
+      const adapter = raw ? cache.getValidAdapter(fixId, hashRepoFiles(repo, raw.targetFiles)) : undefined;
+      const entry = loadImmunity(repo).vaccines.find(item => item.fixId === fixId || item.digest === fixId);
+      const protectedNow = Boolean(entry && isEvidenceValid(entry, hashRepoFiles(repo, entry.watchPaths), environmentHash(repo)));
+      return { adapter, entry, protectedNow };
+    } catch {
+      return {};
+    }
+  }
+
+  // PERF-04: only decision-relevant fields reach the agent; internal ranking diagnostics stay server-side.
+  function enrichCandidate<T extends SavedFix & { applicability?: ApplicabilityAssessment; similarity?: number | null; rerankScore?: number | null }>(candidate: T, repoPath?: string) {
+    const state = repoState(repoPath, candidate.id);
+    const artifact = upgradeFixToArtifact(candidate, state.protectedNow ? { evidenceLevel: "independently-verified" } : {});
     const template = matchDeterministicTemplate(artifact);
     const verdict = candidate.applicability?.verdict ?? "UNKNOWN";
     const confidence = candidate.applicability?.confidence ?? 0.5;
     const executionPath = selectExecutionPath({
       applicability: verdict,
       confidence,
-      hasCachedAdapter: false,
+      hasCachedAdapter: Boolean(state.adapter),
       hasDeterministicTemplate: Boolean(template),
       evidenceLevel: artifact.evidenceLevel,
     });
+    const payload = artifact.artifact;
     return {
-      ...candidate,
+      id: candidate.id,
+      title: candidate.title,
+      symptom: candidate.symptom,
+      ...(candidate.rootCause ? { rootCause: candidate.rootCause } : {}),
+      resolution: candidate.resolution,
+      verification: candidate.verification.check,
+      ...(candidate.similarity != null ? { similarity: Number(candidate.similarity.toFixed(4)) } : {}),
+      ...(candidate.rerankScore != null ? { rerankScore: Number(candidate.rerankScore.toFixed(4)) } : {}),
+      ...(candidate.helpedCount || candidate.failedCount ? { outcomes: { helped: candidate.helpedCount ?? 0, failed: candidate.failedCount ?? 0 } } : {}),
+      applicability: { verdict, confidence: Number(confidence.toFixed(2)), ...(candidate.applicability?.contradictions.length ? { contradictions: candidate.applicability.contradictions } : {}) },
       executionPath: executionPath.path,
       artifact: {
-        failureFamily: artifact.artifact?.failureFamily ?? "general",
-        mechanism: artifact.artifact?.mechanism ?? "unspecified",
-        templateId: template?.id ?? null,
+        failureFamily: payload?.failureFamily ?? "general",
+        mechanism: payload?.mechanism ?? "unspecified",
+        ...(template ? { templateId: template.id } : {}),
+        constraints: payload?.repairPlan.constraints ?? [],
         evidenceLevel: artifact.evidenceLevel,
-        compact: formatCompactArtifact(artifact),
       },
+      ...(state.adapter ? { cachedAdapter: { verifiedAt: state.adapter.verifiedAt, targetFiles: state.adapter.targetFiles } } : {}),
+      ...(state.entry ? { repoProtection: state.protectedNow ? "PROTECTED" : state.entry.state.toUpperCase() } : {}),
     };
   }
 
@@ -254,7 +290,7 @@ export function registerFixTools(server: McpServer) {
         return result({
           status: "CANDIDATES",
           action: "APPLY_AND_VERIFY",
-          candidates: [enrichCandidate({ ...exact, similarity: 1, rrfScore: 1, denseRank: 1, lexicalRank: 1, rerankScore: null, rerankRank: null, score: 1, verificationSource: "agent-reported", applicability })],
+          candidates: [enrichCandidate({ ...exact, similarity: 1, rerankScore: null, applicability }, rawQuery.repoPath)],
           search: { provider: "sie", tier: "L0", model: null, reranked: false, timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } },
         });
       }
@@ -327,7 +363,7 @@ export function registerFixTools(server: McpServer) {
         const top = candidates[0];
         const margin = top?.rerankScore != null ? top.rerankScore - (second?.rerankScore ?? 0) : (top?.similarity ?? 0) - (second?.similarity ?? 0);
         const high = Boolean(top && (matches.search.tier === "L0" || (((top.similarity ?? 0) >= 0.78 || (top.rerankScore ?? 0) >= 0.75) && (!second || margin >= 0.08))));
-        const compact = (high ? candidates.slice(0, 1) : candidates.slice(0, 3)).map(enrichCandidate);
+        const compact = (high ? candidates.slice(0, 1) : candidates.slice(0, 3)).map(candidate => enrichCandidate(candidate, rawQuery.repoPath));
         const timing = { ...matches.search.timing, totalMs: performance.now() - started, syncMs, storeMs };
         return result({ ...matches, status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? high ? "APPLY_AND_VERIFY" : "REVIEW_CANDIDATES" : "CONTINUE_WITHOUT_IMMUNENET", candidates: compact, search: { ...matches.search, timing } });
       } catch (error) {
@@ -435,6 +471,202 @@ export function registerFixTools(server: McpServer) {
       return result({ status, id: change.id }, status === "NOT_FOUND");
     } catch {
       return result({ code: "FIX_STORE_UNAVAILABLE" }, true);
+    }
+  });
+
+  const repoPathInput = fixText(500).refine(value => isAbsolute(value), "repoPath must be absolute");
+  const relPath = z.string().min(1).max(400);
+  const commandInput = z.array(z.string().min(1).max(400)).min(1).max(32);
+  const repoError = (error: unknown) => result({
+    status: "INVALID_REPOSITORY_INPUT",
+    reason: error instanceof ImmunityConfigError ? error.message : "Repository operation failed",
+  }, true);
+
+  server.registerTool("prepare_repair", {
+    description: "Prepare to apply a saved fix in a repository: snapshots target files for rollback, selects the execution path (cached adapter, deterministic template, guided, or fallback) and returns concise repair guidance. Call verify_repair after editing.",
+    inputSchema: z.strictObject({ fixId, repoPath: repoPathInput, targetFiles: z.array(relPath).min(1).max(20), symbol: fixText(200).optional() }),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, ({ fixId: id, repoPath, targetFiles, symbol }) => {
+    let fix: SavedFix | undefined;
+    try { fix = getStore().get(id); } catch { return result({ code: "FIX_STORE_UNAVAILABLE" }, true); }
+    if (!fix || fix.retiredReason) return result({ status: "NOT_FOUND", id }, true);
+    try {
+      const repo = resolve(repoPath);
+      const snapshot = snapshotFiles(repo, targetFiles, id);
+      const candidate = enrichCandidate({ ...fix, applicability: { verdict: "APPLICABLE", confidence: 0.8, reasons: [], contradictions: [], prerequisiteMatch: "NEUTRAL", adjustedScore: 0.8 } }, repo);
+      const state = repoState(repo, id);
+      const guidance = candidate.artifact.templateId
+        ? renderRepairGuidance(candidate.artifact.templateId, { file: targetFiles[0], ...(symbol ? { symbol } : {}) })
+        : fix.resolution;
+      return result({
+        status: "READY",
+        repairId: snapshot.id,
+        executionPath: candidate.executionPath,
+        guidance,
+        constraints: candidate.artifact.constraints,
+        verification: fix.verification.check,
+        ...(state.adapter ? { cachedAdapter: { patch: state.adapter.adapterSource.slice(0, 4000), verifiedAt: state.adapter.verifiedAt } } : {}),
+        ...(state.entry?.check ? { knownCheck: state.entry.check } : {}),
+        next: "Edit the target files, then call verify_repair with repairId and an argv regression command. Call rollback_repair to undo.",
+      });
+    } catch (error) {
+      return repoError(error);
+    }
+  });
+
+  server.registerTool("verify_repair", {
+    description: "Independently run a regression command (argv, no shell, secrets stripped, test files guarded against modification) after a repair. On PASS records the verified adapter and protects the fix in .immunenet/immunity.lock.json so later changes are re-checked; on FAIL can roll back. Reports whether approval is needed before committing to a shared branch.",
+    inputSchema: z.strictObject({
+      repoPath: repoPathInput,
+      command: commandInput,
+      testPaths: z.array(relPath).min(1).max(20),
+      repairId: z.string().uuid().optional(),
+      fixId: fixId.optional(),
+      title: fixText(160).optional(),
+      watchPaths: z.array(relPath).max(64).optional(),
+      timeoutMs: z.number().int().min(1_000).max(600_000).optional(),
+      rollbackOnFail: z.boolean().optional(),
+      protect: z.boolean().optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  }, async ({ repoPath, command, testPaths, repairId, fixId: id, title, watchPaths, timeoutMs, rollbackOnFail, protect = true }) => {
+    try {
+      const repo = resolve(repoPath);
+      const snapshot = repairId ? readSnapshot(repo, repairId) : undefined;
+      if (repairId && !snapshot) return result({ status: "NOT_FOUND", repairId }, true);
+      const effectiveFixId = id ?? snapshot?.fixId;
+      const targets = snapshot ? Object.keys(snapshot.files) : [];
+      const watched = [...new Set([...(watchPaths ?? []), ...targets, ...testPaths])];
+      const run = await runIsolatedRegressionCheck({
+        cwd: repo, command, timeoutMs: timeoutMs ?? 120_000,
+        readOnlyTestPaths: testPaths.map(path => resolve(repo, path)),
+      });
+      const patch = repairId ? diffSinceSnapshot(repo, repairId) ?? "" : "";
+      const branch = currentBranch(repo);
+      const shared = isSharedBranch(branch);
+      const base = {
+        exitCode: run.exitCode, durationMs: run.durationMs, testIntegrityOk: run.testIntegrityOk, outputDigest: run.outputDigest,
+        ...(patch ? { patchDigest: digestJson({ patch }), changedFiles: targets.filter(file => patch.includes(`a/${file}`)) } : {}),
+        branch: branch ?? null,
+      };
+      if (!run.passed) {
+        const restored = rollbackOnFail && repairId ? restoreSnapshot(repo, repairId) : undefined;
+        if (protect && effectiveFixId && run.exitCode !== null && run.testIntegrityOk) {
+          const lock = loadImmunity(repo);
+          const existing = lock.vaccines.find(entry => entry.digest === effectiveFixId);
+          if (existing) {
+            protectInLock(lock, { repo, digest: effectiveFixId, watchPaths: watched, check: { command, testPaths, ...(timeoutMs ? { timeoutMs } : {}) }, result: { passed: false, outputDigest: run.outputDigest } });
+            saveImmunity(repo, lock);
+          }
+        }
+        return result({
+          status: run.exitCode === null ? "INCONCLUSIVE" : run.testIntegrityOk ? "FAIL" : "TEST_FILES_MODIFIED",
+          ...base, outputTail: (run.stderrTail || run.stdoutTail).slice(-800),
+          ...(restored ? { rolledBack: restored } : repairId ? { rollback: "Call rollback_repair to restore the snapshot." } : {}),
+        });
+      }
+      let protection: string | undefined;
+      if (protect) {
+        const digest = effectiveFixId ?? digestJson({ command, testPaths });
+        let family: string | undefined;
+        let fixTitle = title;
+        if (effectiveFixId) {
+          try {
+            const fix = getStore().get(effectiveFixId);
+            if (fix) { fixTitle ??= fix.title; family = upgradeFixToArtifact(fix).artifact?.failureFamily; }
+          } catch { /* the fix store is optional for local protection */ }
+        }
+        const lock = loadImmunity(repo);
+        protectInLock(lock, {
+          repo, digest, watchPaths: watched, check: { command, testPaths, ...(timeoutMs ? { timeoutMs } : {}) },
+          result: { passed: true, outputDigest: run.outputDigest },
+          ...(effectiveFixId ? { fixId: effectiveFixId } : {}), ...(fixTitle ? { title: fixTitle } : {}), ...(family ? { family } : {}),
+        });
+        saveImmunity(repo, lock);
+        protection = digest;
+        if (effectiveFixId && patch) {
+          new AdapterCache({ repoPath: repo }).putAdapter({
+            artifactDigest: effectiveFixId, targetFiles: targets, adapterSource: patch, adapterDigest: digestJson({ patch }),
+            sourceHashes: hashRepoFiles(repo, targets), evidenceLevel: "independently-verified",
+          });
+        }
+      }
+      if (repairId) removeSnapshot(repo, repairId);
+      return result({
+        status: "PASS", ...base,
+        ...(protection ? { protection, evidenceLevel: "independently-verified" } : {}),
+        approval: shared ? "REQUIRED_BEFORE_COMMIT" : "NOT_REQUIRED",
+        ...(shared ? { note: `Branch ${branch} is shared: show the user the diff and get explicit approval before committing.` } : {}),
+      });
+    } catch (error) {
+      return repoError(error);
+    }
+  });
+
+  server.registerTool("rollback_repair", {
+    description: "Restore files captured by prepare_repair to their pre-repair contents.",
+    inputSchema: z.strictObject({ repoPath: repoPathInput, repairId: z.string().uuid() }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, ({ repoPath, repairId }) => {
+    try {
+      const restored = restoreSnapshot(resolve(repoPath), repairId);
+      if (!restored) return result({ status: "NOT_FOUND", repairId }, true);
+      removeSnapshot(resolve(repoPath), repairId);
+      return result({ status: "ROLLED_BACK", restored });
+    } catch (error) {
+      return repoError(error);
+    }
+  });
+
+  server.registerTool("preflight_change", {
+    description: "Before implementing a feature or change, return concise behavioral constraints from known failures (saved fixes and this repository's protections) that apply to the request. Local and fast; no network.",
+    inputSchema: z.strictObject({ request: fixText(2000), repoPath: repoPathInput.optional(), maxConstraints: z.number().int().min(1).max(5).optional() }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ request, repoPath, maxConstraints }) => {
+    try {
+      const fixes = (() => { try { return getStore().list(); } catch { return []; } })();
+      const lock = repoPath ? (() => { try { return loadImmunity(resolve(repoPath)); } catch { return undefined; } })() : undefined;
+      const protections = lock?.vaccines.filter(entry => entry.check && entry.state !== "rejected") ?? [];
+      const fromLock = protections.filter(entry => !entry.fixId || !fixes.some(fix => fix.id === entry.fixId)).map(entry => ({
+        id: entry.digest, title: entry.title ?? "Repository protection", symptom: entry.title ?? "", context: entry.family ?? "",
+        resolution: `Keep the protected behavior passing (${entry.title ?? entry.digest.slice(0, 19)}).`,
+        verification: { check: entry.check!.command.join(" ") },
+      }));
+      const language = repoPath ? detectRepoLanguage(resolve(repoPath)) : undefined;
+      const boostIds = new Set(protections.flatMap(entry => [entry.digest, ...(entry.fixId ? [entry.fixId] : [])]));
+      const analysis = analyzeImplementationRequest(request, [...fixes, ...fromLock], { maxConstraints: maxConstraints ?? 3, boostIds, ...(language ? { language } : {}) });
+      const relevantChecks = protections.filter(entry => analysis.matched.some(match => match.id === entry.digest || match.id === entry.fixId))
+        .map(entry => ({ digest: entry.digest, command: entry.check!.command, state: entry.state }));
+      return result({
+        status: analysis.matched.length ? "CONSTRAINTS" : "NO_KNOWN_RISKS",
+        promptInjection: analysis.promptInjection,
+        matched: analysis.matched.map(({ id, title, family, constraint, checkHint }) => ({ id, title, family, constraint, checkHint })),
+        ...(relevantChecks.length ? { protectedChecks: relevantChecks } : {}),
+      });
+    } catch {
+      return result({ status: "NO_KNOWN_RISKS", promptInjection: "", matched: [] });
+    }
+  });
+
+  server.registerTool("check_protected_changes", {
+    description: "Detect whether working-tree changes touch protected capabilities in .immunenet/immunity.lock.json and, with run=true, independently re-execute the affected regression checks (cached passes are reused at zero cost).",
+    inputSchema: z.strictObject({ repoPath: repoPathInput, base: fixText(200).optional(), changedPaths: z.array(relPath).max(500).optional(), run: z.boolean().optional() }),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, async ({ repoPath, base, changedPaths, run }) => {
+    try {
+      const repo = resolve(repoPath);
+      const lock = loadImmunity(repo);
+      const changed = changedPaths ?? gitChangedPaths(repo, base);
+      const touched = detectProtectedCapabilityChanges(changed, lock);
+      for (const digest of driftedSinceEvidence(repo, lock)) {
+        const entry = lock.vaccines.find(item => item.digest === digest)!;
+        if (!touched.some(item => item.digest === digest)) touched.push({ digest, matchedPaths: entry.watchPaths, state: entry.state });
+      }
+      if (!run) return result({ status: touched.length ? "PROTECTED_CHANGES" : "CLEAR", changedCount: changed.length, touched });
+      const guard = await runGuard({ repo, changedPaths: changed, affectedOnly: true });
+      return result({ status: guard.exitCode === 0 ? "PASS" : guard.exitCode === 1 ? "FAIL" : "INCONCLUSIVE", exitCode: guard.exitCode, touched, results: guard.results });
+    } catch (error) {
+      return repoError(error);
     }
   });
 
