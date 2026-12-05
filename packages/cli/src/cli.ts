@@ -74,6 +74,7 @@ type SyncState =
   | { state: "ready"; endpoint: URL; token: string; namespace: string; source: "env" | "auth-file"; orgSlug?: string };
 
 const MCP_PROBE_TIMEOUT_MS = 2_000;
+const REMOTE_MCP_PROBE_TIMEOUT_MS = 8_000;
 
 // Errors here are fixed messages: the token and URL are never interpolated into output.
 function fixSyncState(env: NodeJS.ProcessEnv): SyncState {
@@ -87,8 +88,10 @@ function fixSyncState(env: NodeJS.ProcessEnv): SyncState {
 }
 
 async function probe(url: URL, headers: Record<string, string>): Promise<{ response: Response } | { error: string }> {
+  const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "::1" || url.hostname === "[::1]";
+  const timeoutMs = loopback ? MCP_PROBE_TIMEOUT_MS : REMOTE_MCP_PROBE_TIMEOUT_MS;
   try {
-    return { response: await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(MCP_PROBE_TIMEOUT_MS) }) };
+    return { response: await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(timeoutMs) }) };
   } catch (error) {
     return { error: error instanceof Error && error.name === "TimeoutError" ? "timed out" : "unreachable" };
   }
