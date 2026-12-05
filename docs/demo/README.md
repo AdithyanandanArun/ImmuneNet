@@ -81,12 +81,12 @@ See the [operations guide](../operations/README.md) for Compose configuration, h
 ```sh
 npm run pack:cli
 install_dir=$(mktemp -d)
-npm install --prefix "$install_dir" --ignore-scripts ./dist/immunenet-cli-0.1.0.tgz
+npm install --prefix "$install_dir" --ignore-scripts ./dist/immunenet-0.1.0.tgz
 "$install_dir/node_modules/.bin/immunenet" --version
 "$install_dir/node_modules/.bin/immunenet" validate fixtures/cases/p-queue-241-queued-abort/vaccine.json --json
 ```
 
-The tarball includes compiled JavaScript and the private workspace modules the CLI needs. npm installs the declared external dependencies from its registry. The artifact is intended for local installation.
+The tarball, published to npm as the unscoped `immunenet` package, includes compiled JavaScript, the packaged workspace modules the CLI needs, and the MCP README. npm installs the declared external dependencies from its registry. Once published, `npm install --prefix "$install_dir" immunenet` installs the same package from npm, and `npx immunenet --version` runs it without a local install.
 
 ## Evidence coverage
 

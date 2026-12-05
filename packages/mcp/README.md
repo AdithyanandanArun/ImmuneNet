@@ -2,11 +2,18 @@
 
 ## Remember and reuse bug fixes
 
-From the workspace, package and install the CLI.
+Once published, install the CLI from npm. Until then, package and install it from the workspace.
 
 ```sh
-npm run pack:cli
-npm install -g ./dist/immunenet-cli-0.1.0.tgz
+npm install -g immunenet          # or run once without installing: npx immunenet --version
+immunenet init --mcp --repo /path/to/project
+```
+
+From a checkout, package and install the local tarball instead.
+
+```sh
+npm run pack:cli                  # writes dist/immunenet-0.1.0.tgz
+npm install -g ./dist/immunenet-0.1.0.tgz
 immunenet init --mcp --repo /path/to/project
 ```
 

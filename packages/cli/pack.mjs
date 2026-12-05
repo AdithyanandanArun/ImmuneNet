@@ -62,14 +62,23 @@ try {
       await writeFile(output, rewriteImports(await readFile(input, "utf8"), file.name));
     }
   }
-  const { name, version } = packages.get("@immunenet/cli").metadata;
+  const { version } = packages.get("@immunenet/cli").metadata;
+  const name = "immunenet";
   await writeFile(join(staging, "package.json"), JSON.stringify({
-    name, version, private: true, type: "module", license: "MIT",
+    name, version, type: "module",
+    description: "ImmuneNet CLI and MCP server for verified software bug-fix memory and vaccine verification",
+    keywords: ["immunenet", "mcp", "bug-memory", "debugging", "ai-agents", "claude-code", "codex", "cursor", "superlinked"],
+    homepage: "https://github.com/AdithyanandanArun/ImmuneNet#readme",
+    repository: { type: "git", url: "git+https://github.com/AdithyanandanArun/ImmuneNet.git" },
+    bugs: { url: "https://github.com/AdithyanandanArun/ImmuneNet/issues" },
+    license: "MIT",
+    publishConfig: { access: "public" },
     engines: { node: "^24.23.0 || ^26.0.0" },
     bin: { immunenet: "./src/cli.js" }, imports, dependencies,
   }, null, 2) + "\n");
   await chmod(join(staging, "src", "cli.js"), 0o755);
   await copyFile(join(root, "LICENSE"), join(staging, "LICENSE"));
+  await copyFile(join(root, "packages", "mcp", "README.md"), join(staging, "README.md"));
   await mkdir(destination, { recursive: true });
   const output = execFileSync("npm", ["pack", staging, "--ignore-scripts", "--json", "--pack-destination", destination], { encoding: "utf8" });
   const result = JSON.parse(output);
