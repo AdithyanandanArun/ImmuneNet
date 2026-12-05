@@ -5,7 +5,7 @@ export function sieProxyEnabled() { return process.env.IMMUNENET_SIE_PROXY === "
 function config() {
   const enabled = sieProxyEnabled();
   const base = process.env.SIE_BASE_URL?.trim() || (process.env.SIE_API_KEY?.trim() ? "https://api.superlinked.com" : "");
-  return { enabled, base: base.replace(/\/$/, ""), key: process.env.SIE_API_KEY?.trim(), embedModel: process.env.SIE_EMBED_MODEL?.trim() || "sentence-transformers/all-MiniLM-L6-v2", rerankModel: process.env.SIE_RERANK_MODEL?.trim() || "cross-encoder/ms-marco-MiniLM-L-6-v2", extractModel: process.env.SIE_EXTRACT_MODEL?.trim() || "urchade/gliner_multi-v2.1" };
+  return { enabled, base: base.replace(/\/$/, ""), key: process.env.SIE_API_KEY?.trim(), embedModel: process.env.SIE_EMBED_MODEL?.trim() || "Snowflake/snowflake-arctic-embed-l-v2.0", rerankModel: process.env.SIE_RERANK_MODEL?.trim() || "Qwen/Qwen3-Reranker-0.6B", extractModel: process.env.SIE_EXTRACT_MODEL?.trim() || "urchade/gliner_multi-v2.1" };
 }
 export async function probeSieProxy(): Promise<"disabled" | "unconfigured" | "ready" | "unavailable"> {
   const c = config(); if (!c.enabled) return "disabled"; if (!c.base) return "unconfigured";

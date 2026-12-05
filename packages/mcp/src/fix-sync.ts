@@ -58,8 +58,8 @@ export function configureFixSync(env: NodeJS.ProcessEnv = process.env) {
   return { endpoint, token, namespace };
 }
 
-export const DEFAULT_HOSTED_SIE_EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2";
-export const DEFAULT_HOSTED_SIE_RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2";
+export const DEFAULT_HOSTED_SIE_EMBED_MODEL = "Snowflake/snowflake-arctic-embed-l-v2.0";
+export const DEFAULT_HOSTED_SIE_RERANK_MODEL = "Qwen/Qwen3-Reranker-0.6B";
 export const DEFAULT_HOSTED_SIE_EXTRACT_MODEL = "urchade/gliner_multi-v2.1";
 
 // Explicit SIE_* settings always win. Otherwise, IMMUNENET_API_URL and IMMUNENET_API_TOKEN route

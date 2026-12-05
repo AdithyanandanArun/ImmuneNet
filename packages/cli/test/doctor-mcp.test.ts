@@ -265,7 +265,7 @@ function fakeHostedApi(sieStatus: number, probes: string[]) {
   };
 }
 
-const hostedModelPath = "/api/v1/sie/v1/models/sentence-transformers/all-MiniLM-L6-v2";
+const hostedModelPath = "/api/v1/sie/v1/models/Snowflake/snowflake-arctic-embed-l-v2.0";
 
 test("doctor --mcp probes the hosted SIE proxy with only IMMUNENET_API_URL and token set", async () => {
   await withFixture(async ({ repo, db }) => {
@@ -277,10 +277,10 @@ test("doctor --mcp probes the hosted SIE proxy with only IMMUNENET_API_URL and t
       assert.equal(result.stdout.includes(token), false);
       const sie = check(report(result), "sie");
       assert.equal(sie.status, "ok");
-      assert.equal(sie.message, "reachable via hosted SIE proxy; embed model sentence-transformers/all-MiniLM-L6-v2, rerank model cross-encoder/ms-marco-MiniLM-L-6-v2");
+      assert.equal(sie.message, "reachable via hosted SIE proxy; embed model Snowflake/snowflake-arctic-embed-l-v2.0, rerank model Qwen/Qwen3-Reranker-0.6B");
       assert.deepEqual(sie.details, {
-        embed: "sentence-transformers/all-MiniLM-L6-v2",
-        rerank: "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        embed: "Snowflake/snowflake-arctic-embed-l-v2.0",
+        rerank: "Qwen/Qwen3-Reranker-0.6B",
         mode: "hosted-proxy",
       });
       assert.deepEqual(probes, [`Bearer ${token} ${hostedModelPath}`]);
