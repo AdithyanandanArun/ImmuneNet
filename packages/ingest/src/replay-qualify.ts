@@ -80,6 +80,9 @@ function safeEnv(): NodeJS.ProcessEnv {
   return { ...env, CI: "1", npm_config_audit: "false", npm_config_fund: "false" };
 }
 
+/** Strips timestamps, hashes, durations and ANSI colors so infrastructure errors compare equal. */
+const normalizeOutput = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "").replace(/[0-9a-f]{6,}/gi, "H").replace(/\d+/g, "N").trim();
+
 const digest = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 
 async function git(cwd: string, args: string[], timeoutMs = 120_000) {
@@ -115,7 +118,7 @@ async function install(root: string, timeoutMs: number): Promise<string | undefi
   if (!needsDeps) return undefined;
   if (!existsSync(join(root, "package-lock.json")) && !existsSync(join(root, "npm-shrinkwrap.json"))) return "UNSUPPORTED_PACKAGE_MANAGER";
   // Lifecycle scripts stay disabled: installing must never execute third-party code on the host.
-  const result = await exec("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: root, timeoutMs });
+  const result = await exec("npm", ["ci", "--ignore-scripts", "--include=dev", "--no-audit", "--no-fund"], { cwd: root, timeoutMs });
   return result.exitCode === 0 ? undefined : result.timedOut ? "INSTALL_TIMEOUT" : "INSTALL_FAILED";
 }
 
@@ -129,8 +132,11 @@ async function runTests(root: string, command: string[], sandbox: ReplaySandbox,
     const [file, ...args] = command;
     return exec(file!, args, { cwd: root, timeoutMs });
   }
-  const uid = typeof process.getuid === "function" ? process.getuid() : 1000;
-  const gid = typeof process.getgid === "function" ? process.getgid() : 1000;
+  // Rootless Docker maps container root to the invoking user, so that is the identity that can write the
+  // bind-mounted worktree; rootful Docker runs as the host user's uid/gid instead of root.
+  const rootless = (await exec("docker", ["info", "-f", "{{json .SecurityOptions}}"], { timeoutMs: 10_000 })).stdout.includes("rootless");
+  const uid = rootless ? 0 : typeof process.getuid === "function" ? process.getuid() : 1000;
+  const gid = rootless ? 0 : typeof process.getgid === "function" ? process.getgid() : 1000;
   return exec("docker", [
     "run", "--rm", "--pull", "never", "--network", "none", "--init", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
     "--cpus", "2", "--memory", "2g", "--memory-swap", "2g", "--pids-limit", "512", "--user", `${uid}:${gid}`,
@@ -205,7 +211,7 @@ export async function qualifyByReplay(options: ReplayOptions): Promise<ReplayQua
     const fixedRuns = runs.filter(run => run.revision === "fixed");
     // Identical failure output on both revisions is an environment problem, not evidence about the fix.
     const environmentFailure = fixedRuns.some(run => run.exitCode !== 0) &&
-      buggyRuns.some(run => fixedRuns.some(fixed => fixed.exitCode !== 0 && fixed.outputTail && fixed.outputTail.replace(/\d+/g, "") === run.outputTail?.replace(/\d+/g, "")));
+      buggyRuns.some(run => fixedRuns.some(fixed => fixed.exitCode !== 0 && fixed.outputTail && normalizeOutput(fixed.outputTail) === normalizeOutput(run.outputTail ?? "")));
     const status: ReplayStatus = runs.some(run => run.exitCode === null) || environmentFailure ? "INCONCLUSIVE"
       : fixedRuns.some(run => run.exitCode !== 0) ? "FIXED_FAILS"
       : buggyRuns.every(run => run.exitCode !== 0) ? "QUALIFIED"
