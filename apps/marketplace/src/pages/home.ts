@@ -1,17 +1,41 @@
-import { layout } from "../html.ts";
+import { escapeHtml, layout } from "../html.ts";
+import { registryGet } from "../registry-client.ts";
+
+type LibraryStats = { fixes: number; repos: number };
+const STATS_TTL_MS = 5 * 60_000;
+let statsCache: { stats: LibraryStats; expires: number } | undefined;
+
+/** Live counts from the public community library, cached for a few minutes. Falls back to the last good value. */
+async function libraryStats(): Promise<LibraryStats | undefined> {
+  const now = Date.now();
+  if (statsCache && statsCache.expires > now) return statsCache.stats;
+  try {
+    const { data } = await registryGet<{ total?: number; items?: { repo?: string }[] }>("/api/v1/community/fixes");
+    const items = data.items ?? [];
+    const repos = new Set(items.map((item) => item.repo).filter((repo) => repo && repo !== "community")).size;
+    const stats = { fixes: data.total ?? items.length, repos };
+    statsCache = { stats, expires: now + STATS_TTL_MS };
+    return stats;
+  } catch {
+    return statsCache?.stats;
+  }
+}
 
 const commands = `npm install -g immunenet\nimmunenet auth login\nimmunenet init --mcp --hooks`;
 
-export function homePage(): { status: number; html: string } {
+export async function homePage(): Promise<{ status: number; html: string }> {
+  const stats = await libraryStats();
+  const fixes = stats ? escapeHtml(stats.fixes) : "";
+  const repos = stats ? escapeHtml(stats.repos) : "";
   const body = `<div class="marketing">
     <section class="hero" aria-labelledby="hero-title"><div class="hero-copy"><p class="eyebrow">SHARED, VERIFIED BUG-FIX MEMORY</p><h1 id="hero-title">Fix it once. Give every agent the answer.</h1>
       <p class="lead">ImmuneNet gives coding agents a shared memory of verified fixes. Search what your team and the community have already solved, then save the next fix for the agent that comes after.</p>
-      <div class="button-row"><a class="button" href="#install">Install ImmuneNet</a><a class="button secondary" href="/fixes">Browse 270 community fixes</a></div>
+      <div class="button-row"><a class="button" href="#install">Install ImmuneNet</a><a class="button secondary" href="/fixes">${stats ? `Browse ${fixes} community fixes` : "Browse community fixes"}</a></div>
       <p class="hero-note">Works with Claude Code, Codex, and Cursor</p></div>
       <div><figure class="terminal" id="install"><figcaption>QUICKSTART · 3 COMMANDS</figcaption><pre><code>${commands}</code></pre><div class="terminal-foot">Connect once. Search and save from your coding agent.</div></figure>
         <aside class="proof-record"><span class="example-tag">EXAMPLE</span><h3>A fix comes back with evidence</h3><dl><dt>State</dt><dd>verified</dd><dt>Source</dt><dd>pull request</dd><dt>Scope</dt><dd>package + version</dd></dl></aside></div>
     </section>
-    <section class="proof-wrap" aria-label="ImmuneNet library facts"><div class="proof-strip"><div class="proof-stat"><strong>270</strong><span>curated fixes</span></div><div class="proof-stat"><strong>59</strong><span>open-source repositories</span></div><div class="proof-stat"><strong>Dense + lexical</strong><span>retrieval</span></div><div class="proof-stat"><strong>Cross-encoder</strong><span>reranking</span></div></div><div class="proof-caption"><span>A public library you can inspect before you connect.</span><a href="/fixes">Explore the library →</a></div></section>
+    <section class="proof-wrap" aria-label="ImmuneNet library facts"><div class="proof-strip">${stats ? `<div class="proof-stat"><strong>${fixes}</strong><span>verified fixes</span></div><div class="proof-stat"><strong>${repos}</strong><span>open-source repositories</span></div>` : `<div class="proof-stat"><strong>Verified</strong><span>community fixes</span></div><div class="proof-stat"><strong>Open source</strong><span>repositories</span></div>`}<div class="proof-stat"><strong>Dense + lexical</strong><span>retrieval</span></div><div class="proof-stat"><strong>Cross-encoder</strong><span>reranking</span></div></div><div class="proof-caption"><span>A public library you can inspect before you connect.</span><a href="/fixes">Explore the library →</a></div></section>
     <section class="marketing-section" id="how-it-works" aria-labelledby="steps-title"><div class="section-intro"><p class="eyebrow">FROM BUG TO SHARED KNOWLEDGE</p><h2 id="steps-title">The next agent starts one step ahead.</h2></div><ol class="step-grid"><li class="step-card"><span class="step-number">01</span><h3>Connect your agent</h3><p>Install the CLI, sign in in your browser, and initialize MCP and hooks.</p></li><li class="step-card"><span class="step-number">02</span><h3>Search before you patch</h3><p>ImmuneNet combines semantic and lexical retrieval, then reranks candidates so the closest fix is easier to find.</p></li><li class="step-card"><span class="step-number">03</span><h3>Save what worked</h3><p>A new fix can be recorded for later reuse. Personal workspaces share to the community by default; Team workspaces are private by default.</p></li></ol></section>
     <section class="marketing-section" aria-label="Why ImmuneNet"><div class="section-intro"><p class="eyebrow">BUILT FOR REUSE</p><h2>Useful context, ready when the bug comes back.</h2></div><div class="feature-grid">
       <article class="feature-card feature-card-wide"><span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M6 7h12M6 12h8M6 17h12M17 10l3 2-3 2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span><h3>A memory your agents can share.</h3><p>One fix can help across Claude Code, Codex, and Cursor.</p><div class="feature-visual">Claude Code&nbsp; · &nbsp;Codex&nbsp; · &nbsp;Cursor&nbsp; → &nbsp;one verified fix</div></article>
@@ -26,7 +50,7 @@ export function homePage(): { status: number; html: string } {
       <details><summary>Which agents can use it?</summary><p>ImmuneNet is designed for Claude Code, Codex, and Cursor through its CLI, MCP setup, and hooks.</p></details>
       <details><summary>How does search work?</summary><p>Retrieval combines dense embeddings with lexical reciprocal-rank fusion, then uses a cross-encoder to rerank candidates.</p></details>
       <details><summary>Are my fixes public?</summary><p>Personal workspaces share to the community by default. Team workspaces are private by default. You can manage the workspace setting in Account.</p></details>
-      <details><summary>What is in the public library?</summary><p>270 curated fixes from 59 open-source repositories. Browse them at <a href="/fixes">the fix library</a>.</p></details>
+      <details><summary>What is in the public library?</summary><p>${stats ? `${fixes} verified fixes from ${repos} open-source repositories, plus fixes shared from Personal workspaces.` : "Verified fixes from open-source repositories, plus fixes shared from Personal workspaces."} Browse them at <a href="/fixes">the fix library</a>.</p></details>
       <details><summary>Does ImmuneNet apply a fix automatically?</summary><p>The marketplace helps your agent find and review a relevant fix. Review a fix and its evidence in your normal workflow before applying it.</p></details>
     </div></section>
     <section class="cta-band"><div><h2>Give the next debugging session a head start.</h2><p>Connect your agent and search the fixes already collected.</p></div><div class="button-row"><a class="button" href="/signup">Get started</a><a class="button secondary" href="/fixes">Browse the library</a></div></section>

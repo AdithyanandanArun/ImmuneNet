@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { RegistryError } from "./registry-client.ts";
 
 const css = await readFile(new URL("./style.css", import.meta.url), "utf8");
@@ -32,8 +33,18 @@ function footer(): string {
     <nav class="footer-col" aria-label="Learn"><h2>Learn</h2><a href="/account#quickstart">Quickstart</a><a href="/publish">Publish a fix</a></nav></div><div class="footer-bottom">© ImmuneNet</div></footer>`;
 }
 
+/** The signed-in user for the current request, if any. Set by the server around each request so every page's nav reflects it. */
+export type Viewer = { name: string; email: string; orgName?: string };
+export const viewerContext = new AsyncLocalStorage<Viewer | undefined>();
+
+function initials(name: string): string {
+  const parts = name.trim().split(/[\s@._-]+/).filter(Boolean);
+  return ((parts[0]?.[0] ?? "?") + (parts[1]?.[0] ?? "")).toUpperCase();
+}
+
 export function layout(title: string, body: string, section?: Section): string {
   const home = section === "home";
+  const viewer = viewerContext.getStore();
   const links = home
     ? `<a href="/#how-it-works">How it works</a><a href="/fixes">Fix library</a><a href="/#workspaces">For teams</a><a href="/explore">Explore</a>`
     : `<a href="/fixes"${section === "fixes" ? ' aria-current="page"' : ""}>Fix library</a><a href="/explore"${section === "explore" ? ' aria-current="page"' : ""}>Explore</a><a href="/repositories"${section === "repositories" ? ' aria-current="page"' : ""}>Repositories</a><a href="/jobs"${section === "jobs" ? ' aria-current="page"' : ""}>Run console</a><a href="/patches"${section === "patches" ? ' aria-current="page"' : ""}>Repair review</a><a href="/publish"${section === "publish" ? ' aria-current="page"' : ""}>Publish</a><a href="/account"${section === "account" ? ' aria-current="page"' : ""}>Account</a>`;
@@ -52,8 +63,10 @@ export function layout(title: string, body: string, section?: Section): string {
   <header class="site-nav">
     <a class="brand" href="/" aria-label="ImmuneNet home">${mark}<span>ImmuneNet</span></a>
     <nav aria-label="Main navigation">${links}</nav>
-    <details class="nav-menu"><summary aria-label="Open navigation">Menu</summary><nav aria-label="Mobile navigation">${links}<a href="/login">Sign in</a><a href="/account">Account</a></nav></details>
-    <div class="nav-actions"><a href="/login">Sign in</a><a class="button" href="/signup">Get started</a></div>
+    <details class="nav-menu"><summary aria-label="Open navigation">Menu</summary><nav aria-label="Mobile navigation">${links}${viewer ? `<a href="/account">Signed in as ${escapeHtml(viewer.name)}</a>` : `<a href="/login">Sign in</a><a href="/account">Account</a>`}</nav></details>
+    <div class="nav-actions">${viewer
+      ? `<a class="nav-user" href="/account" title="${escapeHtml(viewer.email)}"><span class="nav-avatar" aria-hidden="true">${escapeHtml(initials(viewer.name))}</span><span class="nav-user-text"><span class="nav-user-name">${escapeHtml(viewer.name)}</span>${viewer.orgName ? `<span class="nav-user-org">${escapeHtml(viewer.orgName)}</span>` : ""}</span></a>`
+      : `<a href="/login">Sign in</a><a class="button" href="/signup">Get started</a>`}</div>
   </header>
   <main id="main" tabindex="-1">${home ? body : `<div class="page-shell">${body}</div>`}</main>
   ${footer()}

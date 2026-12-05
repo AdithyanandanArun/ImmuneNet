@@ -1,6 +1,6 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { layout, notice, type Page } from "./html.ts";
+import { layout, notice, viewerContext, type Page, type Viewer } from "./html.ts";
 import { explore, vaccineDetail } from "./pages/vaccines.ts";
 import { jobPage, jobsPage, patchLookupPage, patchPage, repositoriesPage, repositoryPage, runPage } from "./pages/organization.ts";
 import { publishPage } from "./pages/publish.ts";
@@ -522,6 +522,38 @@ async function handleForm(context: Context): Promise<Page> {
   return postAccount(context, pathname, csrfToken, form);
 }
 
+// --- Signed-in viewer for the shared nav -------------------------------------------------------------------------------
+
+const VIEWER_TTL_MS = 60_000;
+const viewerCache = new Map<string, { viewer: Viewer | undefined; expires: number }>();
+
+/** Looks up who owns the session cookie so every page can show the signed-in state. Cached briefly per session; never throws. */
+async function viewerFor(cookies: Record<string, string>): Promise<Viewer | undefined> {
+  const session = sessionFrom(cookies);
+  if (!session) return undefined;
+  const key = createHash("sha256").update(session).digest("hex");
+  const now = Date.now();
+  const hit = viewerCache.get(key);
+  if (hit && hit.expires > now) return hit.viewer;
+  let viewer: Viewer | undefined;
+  try {
+    const me = await callApi<Me>("GET", "/api/v1/auth/me", { sessionToken: session });
+    const data = me?.ok ? (me.data as Me) : undefined;
+    if (data?.user) {
+      const { user, organizations, activeOrgId } = data;
+      const org = organizations?.find((o) => o.id === activeOrgId) ?? organizations?.[0];
+      viewer = { name: user.displayName || user.githubLogin || user.email, email: user.email, orgName: org?.slug };
+    } else if (me && me.status !== 401) {
+      return undefined; // transient API failure: don't cache
+    }
+  } catch {
+    return undefined;
+  }
+  if (viewerCache.size > 5000) viewerCache.clear();
+  viewerCache.set(key, { viewer, expires: now + VIEWER_TTL_MS });
+  return viewer;
+}
+
 // --- GET route table -------------------------------------------------------------------------------------------------
 
 async function route(context: Context): Promise<Page> {
@@ -630,7 +662,8 @@ const server = createServer(async (request, response) => {
 
   if (method === "POST" && postPaths.has(url.pathname)) {
     try {
-      write(response, await handleForm(context), url.pathname);
+      const viewer = url.pathname === "/logout" ? undefined : await viewerFor(cookies);
+      write(response, await viewerContext.run(viewer, () => handleForm(context)), url.pathname);
     } catch {
       write(response, { status: 500, html: layout("Marketplace error", `<section class="notice error" role="alert"><h1>Marketplace error</h1><p>The page could not be processed. Try again later.</p><a class="button" href="/explore">Explore vaccines</a></section>`) }, url.pathname);
     }
@@ -651,7 +684,8 @@ const server = createServer(async (request, response) => {
 
   let page: Page;
   try {
-    page = await route(context);
+    const viewer = await viewerFor(cookies);
+    page = await viewerContext.run(viewer, () => route(context));
   } catch {
     // Route handlers already map registry failures. Anything left is an internal fault, reported without detail.
     page = { status: 500, html: layout("Marketplace error", `<section class="notice error" role="alert"><h1>Marketplace error</h1><p>The page could not be rendered. Try again later.</p><a class="button" href="/explore">Explore vaccines</a></section>`) };

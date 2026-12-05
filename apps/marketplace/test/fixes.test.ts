@@ -153,3 +153,27 @@ test("GET /fixes paginates lists above 50 items and preserves filters", async ()
   }
 });
 
+
+test("landing page shows live library counts from the community API", async () => {
+  const response = await call(marketplace.base, "/");
+  assert.equal(response.status, 200);
+  assert.match(response.body, /Browse 2 community fixes/);
+  assert.match(response.body, /<strong>2<\/strong><span>verified fixes<\/span>/);
+  assert.match(response.body, /<strong>2<\/strong><span>open-source repositories<\/span>/);
+  assert.doesNotMatch(response.body, /\b270\b/);
+});
+
+test("signed-in visitors see their account in the nav on every public page", async () => {
+  for (const path of ["/", "/fixes", "/explore", "/publish"]) {
+    const signedIn = await call(marketplace.base, path, { cookies: { immunenet_session: session } });
+    assert.match(signedIn.body, /class="nav-user" href="\/account"/, `${path} shows the user chip`);
+    assert.match(signedIn.body, /Community User/);
+    assert.match(signedIn.body, /community-workspace/);
+    assert.doesNotMatch(signedIn.body, /<div class="nav-actions"><a href="\/login">Sign in<\/a>/);
+  }
+  const anonymous = await call(marketplace.base, "/fixes");
+  assert.match(anonymous.body, /<div class="nav-actions"><a href="\/login">Sign in<\/a>/);
+  assert.doesNotMatch(anonymous.body, /class="nav-user"/);
+  const bogus = await call(marketplace.base, "/fixes", { cookies: { immunenet_session: "imns_not_a_real_session_token" } });
+  assert.doesNotMatch(bogus.body, /class="nav-user"/);
+});
