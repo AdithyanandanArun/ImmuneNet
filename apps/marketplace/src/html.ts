@@ -29,13 +29,15 @@ const mark = `<svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M
 function footer(): string {
   return `<footer class="site-footer"><div class="footer-top"><div class="footer-brand"><a class="brand" href="/">${mark}<span>ImmuneNet</span></a><p>Shared, verified bug-fix memory for coding agents.</p></div>
     <nav class="footer-col" aria-label="Explore"><h2>Explore</h2><a href="/fixes">Fix library</a><a href="/repositories">Repositories</a><a href="/jobs">Run console</a><a href="/patches">Repair review</a><a href="/explore">Vaccine registry</a></nav>
-    <nav class="footer-col" aria-label="Workspace"><h2>Workspace</h2><a href="/signup">Sign up</a><a href="/login">Sign in</a><a href="/account">Account</a></nav>
+    <nav class="footer-col" aria-label="Workspace"><h2>Workspace</h2>${currentViewer() ? `<a href="/account">Account</a><a href="/account#quickstart">Connect your agent</a>` : `<a href="/signup">Sign up</a><a href="/login">Sign in</a><a href="/account">Account</a>`}</nav>
     <nav class="footer-col" aria-label="Learn"><h2>Learn</h2><a href="/account#quickstart">Quickstart</a><a href="/publish">Publish a fix</a></nav></div><div class="footer-bottom">© ImmuneNet</div></footer>`;
 }
 
 /** The signed-in user for the current request, if any. Set by the server around each request so every page's nav reflects it. */
 export type Viewer = { name: string; email: string; orgName?: string };
 export const viewerContext = new AsyncLocalStorage<Viewer | undefined>();
+/** The signed-in user for the request being rendered, or undefined for anonymous visitors. */
+export const currentViewer = (): Viewer | undefined => viewerContext.getStore();
 
 function initials(name: string): string {
   const parts = name.trim().split(/[\s@._-]+/).filter(Boolean);

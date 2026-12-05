@@ -170,7 +170,10 @@ test("signed-in visitors see their account in the nav on every public page", asy
     assert.match(signedIn.body, /Community User/);
     assert.match(signedIn.body, /community-workspace/);
     assert.doesNotMatch(signedIn.body, /<div class="nav-actions"><a href="\/login">Sign in<\/a>/);
+    assert.doesNotMatch(signedIn.body, /href="\/signup/, `${path} has no sign-up CTA for a signed-in user`);
   }
+  const anonHome = await call(marketplace.base, "/");
+  assert.match(anonHome.body, /href="\/signup"/);
   const anonymous = await call(marketplace.base, "/fixes");
   assert.match(anonymous.body, /<div class="nav-actions"><a href="\/login">Sign in<\/a>/);
   assert.doesNotMatch(anonymous.body, /class="nav-user"/);

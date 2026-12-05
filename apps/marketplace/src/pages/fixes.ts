@@ -1,4 +1,4 @@
-import { escapeHtml, layout, type Page, upstreamPage } from "../html.ts";
+import { currentViewer, escapeHtml, layout, type Page, upstreamPage } from "../html.ts";
 import { RegistryError, registryGet } from "../registry-client.ts";
 import { safeSourceUrl } from "./vaccines.ts";
 
@@ -57,7 +57,7 @@ export async function fixesPage(url: URL): Promise<Page> {
     }).join("");
     const rangeLabel = totalPages > 1 ? ` · Showing ${start + 1}–${start + items.length} (Page ${currentPage} of ${totalPages})` : "";
     const pager = totalPages > 1 ? `<nav class="pager" aria-label="Fix library pagination">${currentPage > 1 ? `<a class="button" href="${escapeHtml(pageHref(filters, currentPage - 1))}">← Previous</a>` : ""}<span class="muted">Page ${currentPage} of ${totalPages}</span>${currentPage < totalPages ? `<a class="button" href="${escapeHtml(pageHref(filters, currentPage + 1))}">Next →</a>` : ""}</nav>` : "";
-    const body = `<section class="page-heading fix-heading"><p class="eyebrow">OPEN SOURCE · VERIFIED REPAIRS</p><h1>Community fix library</h1><p class="lead">Practical fixes drawn from real, permissively licensed open-source pull requests.</p><div class="identity-row"><span class="status verified">${escapeHtml(data.total ?? 0)} verified fixes</span><span class="status neutral">${licenses.length} licenses</span><a class="button" href="/signup">Sign up &amp; connect MCP</a></div></section>
+    const body = `<section class="page-heading fix-heading"><p class="eyebrow">OPEN SOURCE · VERIFIED REPAIRS</p><h1>Community fix library</h1><p class="lead">Practical fixes drawn from real, permissively licensed open-source pull requests.</p><div class="identity-row"><span class="status verified">${escapeHtml(data.total ?? 0)} verified fixes</span><span class="status neutral">${licenses.length} licenses</span>${currentViewer() ? `<a class="button" href="/account#quickstart">Connect your agent</a>` : `<a class="button" href="/signup">Sign up &amp; connect MCP</a>`}</div></section>
       <section class="filter-panel" aria-labelledby="fix-filter-title"><h2 id="fix-filter-title">Find a fix</h2><form action="/fixes" method="get" role="search">
         <label class="query-label">Search symptoms, causes, repositories, or tags<input name="q" value="${escapeHtml(filters.get("q"))}" placeholder="e.g. stale async completion" autocomplete="off"></label>
         <label>Stack<select name="stack"><option value="">Any stack</option>${stacks.map((value) => `<option value="${escapeHtml(value)}"${filters.get("stack") === value ? " selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></label>
