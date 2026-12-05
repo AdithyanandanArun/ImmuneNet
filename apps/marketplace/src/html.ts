@@ -3,8 +3,8 @@ import { RegistryError } from "./registry-client.ts";
 
 const css = await readFile(new URL("./style.css", import.meta.url), "utf8");
 
-export type Page = { status: number; html: string; location?: string };
-export type Section = "explore" | "repositories" | "jobs" | "patches" | "publish";
+export type Page = { status: number; html: string; location?: string; cookies?: string[] };
+export type Section = "explore" | "repositories" | "jobs" | "patches" | "publish" | "account";
 
 export const escapeHtml = (value: unknown): string => String(value ?? "").replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -29,6 +29,7 @@ const navigation: [Section, string, string][] = [
   ["jobs", "/jobs", "Run console"],
   ["patches", "/patches", "Repair review"],
   ["publish", "/publish", "Publish"],
+  ["account", "/account", "API keys"],
 ];
 
 export function layout(title: string, body: string, section?: Section): string {

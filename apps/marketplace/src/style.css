@@ -195,3 +195,60 @@ form.patch-lookup[role="search"] { grid-template-columns: minmax(0, 1fr) minmax(
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
+
+/* Account, sign-in, and API key pages */
+fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+fieldset:disabled { opacity: .55; }
+.auth-shell { display: grid; place-items: center; min-height: calc(100vh - 230px); }
+.auth-card { width: min(100%, 460px); padding: 2.2rem; border: 1px solid var(--border); border-radius: 14px; background: linear-gradient(145deg, #102130, #0e1b28); box-shadow: 0 24px 60px #03080e66; }
+.auth-card h1 { font-size: clamp(1.8rem, 4vw, 2.3rem); }
+.auth-card .lead { margin-bottom: 1.6rem; }
+.auth-form { margin-top: 1.2rem; }
+.auth-switch { margin: 1.4rem 0 0; text-align: center; }
+.form-grid { display: grid; gap: 1rem; }
+.field { min-width: 0; }
+.field .hint { color: #7f95a2; font-weight: 400; }
+.github-button { width: 100%; background: #f2f7f9; border-color: #f2f7f9; color: #08131f; }
+.github-button:hover { background: #d9e6ec; border-color: #d9e6ec; color: #08131f; }
+.divider { display: flex; align-items: center; gap: .8rem; margin: 1.2rem 0; color: var(--muted); font-size: .82rem; }
+.divider::before, .divider::after { flex: 1; height: 1px; background: #273b4b; content: ""; }
+.account-heading .identity-row { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; margin-top: 1rem; }
+.account-heading .lead { margin-bottom: 0; }
+.account-grid { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.4fr); align-items: start; gap: 1rem; margin-top: 1rem; }
+.account-grid > .detail-panel { display: grid; gap: 1rem; align-content: start; }
+.account-grid h2 { margin-bottom: 0; }
+.account-grid .eyebrow { margin-bottom: 0; }
+.org-list { display: grid; gap: .6rem; margin: 0; padding: 0; list-style: none; }
+.org-list li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .8rem; padding: .75rem .9rem; border: 1px solid #2b4151; border-radius: 8px; background: #091722; }
+.org-slug { flex: 1 1 8rem; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: .9rem; color: var(--text); }
+.role-badge { padding: .12rem .55rem; border: 1px solid #3d5a6c; border-radius: 6px; color: #b9cad3; font: 600 .7rem/1.6 var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.role-badge.role-admin { border-color: #56c9ae; color: var(--teal); }
+.role-badge.role-reviewer { border-color: #8b7032; color: var(--amber); }
+.inline-form { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; margin: 0; }
+.inline-form > .field { flex: 1 1 12rem; }
+.create-org { margin-top: .4rem; padding-top: 1rem; border-top: 1px solid #273b4b; }
+.mint-form { align-items: end; }
+.button.compact { min-height: 36px; padding: .4rem .75rem; font-size: .85rem; }
+.token-reveal { display: grid; gap: .7rem; padding: 1.3rem 1.4rem; border: 1px solid #3f8c7a; border-radius: 12px; background: linear-gradient(145deg, #113a33, #0d2a26); box-shadow: 0 0 0 4px #0f3a3322; }
+.token-reveal h2 { margin: 0; font-size: 1.05rem; color: #e6fff8; }
+.token-reveal .eyebrow { margin: 0; color: var(--teal); }
+.token-value { margin: 0; overflow-x: auto; padding: .85rem 1rem; border: 1px solid #56c9ae; border-radius: 8px; background: #06151a; color: #c8ffef; font-family: var(--mono); font-size: .92rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.quickstart { display: grid; gap: .8rem; margin-top: 1rem; }
+.quickstart h2 { margin: 0; }
+.quickstart .eyebrow { margin: 0; }
+.quickstart-sie { margin: 0; color: #c4d1d7; }
+.quickstart-sie .status { margin-right: .4rem; vertical-align: middle; }
+.quickstart-pre { margin: 0; overflow-x: auto; padding: .95rem 1.05rem; border: 1px solid #2b4151; border-radius: 8px; background: #050f16; color: #d6e5e9; font-family: var(--mono); font-size: .84rem; line-height: 1.65; white-space: pre; }
+.quickstart-pre code { color: inherit; white-space: pre; }
+.account-heading .status { vertical-align: middle; }
+.identity-row .inline-form { margin: 0; }
+@media (max-width: 900px) {
+  .account-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .auth-card { padding: 1.4rem; }
+  .auth-shell { min-height: 0; }
+  .inline-form > .field, .inline-form > .button { flex: 1 1 100%; width: 100%; }
+  .inline-form .button.compact { width: auto; }
+  .org-slug { flex-basis: 100%; }
+}

@@ -55,3 +55,42 @@ export async function registryGet<T>(path: string, options: { authenticated?: bo
     throw new RegistryError(502);
   }
 }
+
+export type ApiErrorBody = { code?: string; message?: string };
+export type ApiResponse<T> = { status: number; ok: boolean; data: T | ApiErrorBody };
+
+/**
+ * Calls the registry API on behalf of a browser session. Error statuses are returned, not thrown, so pages can show
+ * inline messages. Only network failure or timeout throws (RegistryError 503). Session tokens travel in a header only.
+ */
+export async function apiRequest<T>(
+  method: "GET" | "POST" | "DELETE",
+  path: string,
+  options: { sessionToken?: string; body?: unknown } = {},
+): Promise<ApiResponse<T>> {
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (options.sessionToken) headers["x-immunenet-session"] = options.sessionToken;
+  let payload: string | undefined;
+  if (options.body !== undefined) {
+    headers["content-type"] = "application/json";
+    payload = JSON.stringify(options.body);
+  }
+  let response: Response;
+  try {
+    response = await fetch(apiUrl(path), { method, headers, body: payload, redirect: "error", signal: AbortSignal.timeout(8000) });
+  } catch {
+    throw new RegistryError(503);
+  }
+  try {
+    const data = await response.json() as T | ApiErrorBody;
+    return { status: response.status, ok: response.ok, data };
+  } catch {
+    // A body that is not JSON is an API fault. It is reported as a failed call with a fixed message, never echoed.
+    return { status: response.status, ok: false, data: { code: "INVALID_RESPONSE", message: "The API returned an unreadable response" } };
+  }
+}
+
+/** Public base URL of the API, for copy-paste commands shown to users. Trailing slash removed. */
+export function publicApiUrl(): string {
+  return (process.env.IMMUNENET_MARKETPLACE_API_PUBLIC_URL || process.env.IMMUNENET_API_URL || "http://127.0.0.1:4100").replace(/\/$/, "");
+}
