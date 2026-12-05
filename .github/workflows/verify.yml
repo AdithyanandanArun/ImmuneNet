@@ -29,3 +29,20 @@ jobs:
         run: |
           docker build -f packages/runner/Dockerfile -t immunenet-runner:ci .
           node packages/runner/test/sandbox-smoke.ts "$(docker image inspect -f '{{.Id}}' immunenet-runner:ci)"
+
+  deploy:
+    # Render's GitHub auto-deploy isn't firing for this repo, so deploy from CI once verification passes on main.
+    needs: workspace
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger Render deploys (API first, so migrations apply)
+        env:
+          API_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_API }}
+          MARKETPLACE_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_MARKETPLACE }}
+        run: |
+          test -n "$API_HOOK" && test -n "$MARKETPLACE_HOOK"
+          curl -fsS -X POST "$API_HOOK" > /dev/null
+          curl -fsS -X POST "$MARKETPLACE_HOOK" > /dev/null
+          echo "Render deploys triggered for ${GITHUB_SHA::7}"
