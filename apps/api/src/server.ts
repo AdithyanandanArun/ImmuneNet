@@ -6,23 +6,37 @@ import pg from "pg";
 import { canonicalJson, digestJson, parseManifest } from "@immunenet/protocol";
 import { RegistryInputError, registryQueries } from "./registry.ts";
 import { FixSyncError, appendFixEvent, parseFixEvent, readFixFeed } from "./fix-sync.ts";
+import { AuthError, handleAuthRoute } from "./auth.ts";
+import { handleSieProxy, probeSieProxy } from "./sie-proxy.ts";
+import { metrics, normalizeRoute, recordRequest } from "./telemetry.ts";
 
-const database = process.env.IMMUNENET_DATABASE_URL;
-if (!database) throw new Error("Set IMMUNENET_DATABASE_URL to the registry database connection URL");
-const port = Number(process.env.IMMUNENET_API_PORT ?? 4100);
+const database = process.env.IMMUNENET_DATABASE_URL || process.env.DATABASE_URL;
+if (!database) throw new Error("Set IMMUNENET_DATABASE_URL or DATABASE_URL to the registry database connection URL");
+const port = Number(process.env.IMMUNENET_API_PORT ?? process.env.PORT ?? 4100);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid API port");
 // Write routes are opt-in. A read-only deployment (for example the public registry view) needs no signing key.
 const writesEnabled = process.env.IMMUNENET_API_WRITES === "1";
 // Fix sync is independent of registry publication: it needs no signing key and ignores IMMUNENET_API_WRITES.
 const fixSyncEnabled = process.env.IMMUNENET_FIX_SYNC === "1";
 const signingPath = process.env.IMMUNENET_REGISTRY_SIGNING_KEY_FILE;
-if (writesEnabled && !signingPath) throw new Error("IMMUNENET_API_WRITES=1 requires IMMUNENET_REGISTRY_SIGNING_KEY_FILE");
-const privateKey = writesEnabled ? createPrivateKey(readFileSync(signingPath!)) : undefined!;
+const signingPem = process.env.IMMUNENET_REGISTRY_SIGNING_KEY_PEM;
+function loadPrivateKey() {
+  if (signingPem) {
+    const normalized = signingPem.includes("-----BEGIN") ? signingPem.replace(/\\n/g, "\n") : Buffer.from(signingPem, "base64").toString("utf8");
+    return createPrivateKey(normalized);
+  }
+  if (signingPath) return createPrivateKey(readFileSync(signingPath));
+  throw new Error("IMMUNENET_API_WRITES=1 requires IMMUNENET_REGISTRY_SIGNING_KEY_FILE or IMMUNENET_REGISTRY_SIGNING_KEY_PEM");
+}
+const privateKey = writesEnabled ? loadPrivateKey() : undefined!;
 if (writesEnabled && privateKey.asymmetricKeyType !== "ed25519") throw new Error("Registry signing key must be Ed25519");
 const keyId = writesEnabled
   ? digestJson(createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString())
   : "";
-const pool = new pg.Pool({ connectionString: database, max: 8, connectionTimeoutMillis: 2500, statement_timeout: 2500 });
+const dbUrl = new URL(database);
+const localDb = ["localhost", "127.0.0.1", "postgres"].includes(dbUrl.hostname);
+const ssl = (process.env.PGSSLMODE === "require" || dbUrl.searchParams.get("sslmode") === "require" || process.env.RENDER === "true") && !localDb ? { rejectUnauthorized: false } : undefined;
+const pool = new pg.Pool({ connectionString: database, ...(ssl ? { ssl } : {}), max: 8, connectionTimeoutMillis: 2500, statement_timeout: 2500 });
 pool.on("error", () => console.error("An idle registry database connection failed"));
 const registry = registryQueries(pool);
 
@@ -58,15 +72,23 @@ async function jsonBody(request: IncomingMessage): Promise<Record<string, unknow
   catch (error) { if (error instanceof HttpError) throw error; fail(400, "INVALID_JSON", "Request body must be valid JSON"); }
 }
 function digestToken(token: string) { return createHash("sha256").update(token).digest(); }
-async function authenticate(request: IncomingMessage, scope: string): Promise<Actor> {
+async function authenticate(request: IncomingMessage, scope: string | string[]): Promise<Actor> {
   const header = request.headers.authorization;
   if (typeof header !== "string" || !/^Bearer [^\s]{16,512}$/.test(header)) fail(401, "UNAUTHORIZED", "A valid bearer token is required");
   const candidate = digestToken(header.slice(7));
-  const { rows } = await pool.query("SELECT user_id, org_id, scopes, token_hash FROM immunenet.api_tokens");
+  let rows;
+  try {
+    ({ rows } = await pool.query("SELECT user_id, org_id, scopes, token_hash FROM immunenet.api_tokens WHERE revoked_at IS NULL"));
+  } catch (error) {
+    // Older registry test databases predate migration 007 and do not have token revocation columns.
+    if ((error as { code?: string }).code !== "42703") throw error;
+    ({ rows } = await pool.query("SELECT user_id, org_id, scopes, token_hash FROM immunenet.api_tokens"));
+  }
   let match: (typeof rows)[number] | undefined;
   for (const row of rows) if (timingSafeEqual(candidate, row.token_hash)) match = row;
   if (!match) fail(401, "UNAUTHORIZED", "A valid bearer token is required");
-  if (!match.scopes.includes(scope)) fail(403, "FORBIDDEN", "The token does not grant this operation");
+  if (!(Array.isArray(scope) ? scope.some((item) => match!.scopes.includes(item)) : match.scopes.includes(scope))) fail(403, "FORBIDDEN", "The token does not grant this operation");
+  await pool.query("UPDATE immunenet.api_tokens SET last_used_at=now() WHERE token_hash=$1", [candidate]).catch(() => undefined);
   return { userId: match.user_id, orgId: match.org_id, scopes: match.scopes };
 }
 function uuid(value: unknown): value is string { return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }
@@ -267,11 +289,20 @@ async function scopedGet(pathname: string, params: URLSearchParams, actor: Actor
 
 const server = createServer(async (request, response) => {
   const correlationId = randomUUID();
+  const requestStarted = Date.now();
+  let route = normalizeRoute(new URL(request.url ?? "/", "http://localhost").pathname);
   response.setHeader("x-request-id", correlationId);
+  response.once("finish", () => recordRequest(request, response, Date.now() - requestStarted, route, correlationId));
   try {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://localhost");
-    if (pathname === "/api/v1/fixes") response.setHeader("cache-control", "no-store");
+    route = normalizeRoute(pathname);
+    if (/^\/api\/v1\/(auth\/|orgs$|tokens(?:\/|$)|sie\/)/.test(pathname) || pathname === "/api/v1/fixes") response.setHeader("cache-control", "no-store");
     if (request.method === "GET") {
+      if (pathname === "/metrics") { response.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(metrics()); return; }
+      if (pathname === "/readyz") { const ready = await registry.ready(); const sie = await probeSieProxy(); const ok = ready && sie !== "unavailable"; return reply(response, ok ? 200 : 503, { ready, sieProxy: sie }); }
+      const authResult = await handleAuthRoute(pool, request, pathname, searchParams);
+      if (authResult) return reply(response, authResult.status, authResult.body);
+      if (pathname.startsWith("/api/v1/sie/")) { const handled = await handleSieProxy(request, response, pathname, authenticate); if (handled) return; }
       if (pathname === "/healthz") { const ready = await registry.ready(); return reply(response, ready ? 200 : 503, { ready }); }
       if (pathname === "/api/v1/vaccines") return reply(response, 200, await registry.explore(searchParams));
       if (pathname === "/api/v1/changes") return reply(response, 200, await registry.changes(searchParams));
@@ -296,8 +327,13 @@ const server = createServer(async (request, response) => {
       }
       return reply(response, 404, { code: "NOT_FOUND", message: "Unknown endpoint" });
     }
+    if (request.method === "POST" || request.method === "DELETE") {
+      const authResult = await handleAuthRoute(pool, request, pathname, searchParams);
+      if (authResult) return reply(response, authResult.status, authResult.body);
+      if (pathname.startsWith("/api/v1/sie/")) { const handled = await handleSieProxy(request, response, pathname, authenticate); if (handled) return; }
+    }
     if (request.method !== "POST") {
-      response.setHeader("allow", "GET, POST");
+      response.setHeader("allow", pathname.startsWith("/api/v1/tokens/") ? "GET, POST, DELETE" : "GET, POST");
       return reply(response, 405, { code: "METHOD_NOT_ALLOWED", message: "This endpoint accepts GET and POST" });
     }
     if (pathname === "/api/v1/fixes") {
@@ -317,14 +353,19 @@ const server = createServer(async (request, response) => {
     const result = await postWithIdempotency(actor, key, requestDigest, (client) => writeRoute(pathname, body, actor, client, ifMatch, key));
     return reply(response, result.status, result.body);
   } catch (cause) {
-    if (cause instanceof HttpError || cause instanceof FixSyncError) return reply(response, cause.status, { code: cause.code, message: cause.message });
+    if (cause instanceof HttpError || cause instanceof FixSyncError || cause instanceof AuthError) return reply(response, cause.status, { code: cause.code, message: cause.message });
     if (cause instanceof RegistryInputError || cause instanceof URIError) return reply(response, 422, { code: "INVALID_INPUT", message: "The registry request contains an invalid parameter" });
     const code = (cause as { code?: string })?.code;
-    if (code === "23505") return reply(response, 409, { code: "CONFLICT", message: "The request conflicts with existing data" });
+    if (code === "23505") {
+      const constraint = (cause as { constraint?: string })?.constraint;
+      if (constraint === "user_credentials_email_key" || constraint === "users_subject_key") return reply(response, 409, { code: "EMAIL_EXISTS", message: "An account with this email already exists" });
+      if (constraint === "organizations_slug_key") return reply(response, 409, { code: "ORG_SLUG_TAKEN", message: "This organization slug is already taken" });
+      return reply(response, 409, { code: "CONFLICT", message: "The request conflicts with existing data" });
+    }
     console.error(`API request failed (${correlationId})`);
     return reply(response, 503, { code: "API_UNAVAILABLE", message: "The API is temporarily unavailable" });
   }
 });
-server.requestTimeout = 5000;
+server.requestTimeout = 30_000;
 server.listen(port, process.env.IMMUNENET_API_HOST ?? "127.0.0.1", () => console.log(`ImmuneNet API listening on port ${port}`));
 process.once("SIGTERM", () => server.close(() => void pool.end()));
