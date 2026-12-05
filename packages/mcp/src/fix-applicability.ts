@@ -177,7 +177,7 @@ const ALREADY_ACTION_RE =
   /\b((?:even\s+though|although|though|while|but|and|that|which)?\s*(?:the\s+)?[a-z0-9_-]+(?:\s+[a-z0-9_-]+){0,3})\s+already\s+(uses?|handles?|checks?|returns?|releases?|closes?|clears?|removes?|encodes?|escapes?|validates?|verifies?|sets?|enforces?|retries?|coalesces?|deduplicates?)\s+([^.;,\n]{1,50})/gi;
 
 const CONTRASTIVE_NOT_RE =
-  /(?:,\s*(?:and\s+)?not|\b(?:rather than|instead of|not caused by|not due to|unrelated to|does not involve))\s+([^.;,\n]{2,60})/gi;
+  /(?:,\s*(?:and\s+)?not|\b(?:not caused by|not due to|unrelated to|does not involve))\s+([^.;,\n]{2,60})/gi;
 
 const EXISTENTIAL_NO_RE = /\bthere\s+(?:is|are|was|were)\s+no\s+([^.;,\n]{2,60})/gi;
 

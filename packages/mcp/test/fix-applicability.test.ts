@@ -208,3 +208,36 @@ test("corpus evaluation: all 24 positive queries (q-*) against target planted fi
     assert.equal(withScores.contradictions.length, 0);
   }
 });
+
+test("expected-behavior phrasing with 'instead of' or 'rather than' does not falsely negate matching fixes", () => {
+  const pQueueQuery = {
+    symptom:
+      "When an AbortSignal is aborted while a task is queued in PQueue, add() stays pending instead of immediately rejecting with AbortError.",
+    context: "TypeScript async queue; queued task promise hangs rather than rejecting on abort.",
+  };
+  const pQueueFix = {
+    title: "Reject queued PQueue tasks immediately when AbortSignal aborts",
+    symptom: "PQueue.add() hangs when signal aborts before the task starts executing.",
+    rootCause: "Abort listener is only checked once the task dequeues instead of removing and rejecting queued items.",
+    resolution: "Attach an abort listener while enqueued that removes the item from the queue and rejects with signal.reason or AbortError.",
+  };
+  const r1 = assessApplicability(pQueueQuery, pQueueFix, { similarity: 0.82, rerankScore: 0.81 });
+  assert.equal(r1.verdict, "APPLICABLE");
+  assert.equal(r1.contradictions.length, 0);
+
+  const dedupeQuery = {
+    symptom:
+      "Concurrent calls for the same cache key invoke the loader multiple times instead of sharing one in-flight promise.",
+    context: "Async cache executes duplicate backend fetches rather than deduplicating concurrent misses.",
+  };
+  const dedupeFix = {
+    title: "Deduplicate concurrent async cache misses via in-flight map",
+    symptom: "Multiple concurrent callers trigger duplicate loader calls on cache miss.",
+    rootCause: "In-flight promise is not stored before awaiting the loader.",
+    resolution: "Store the pending promise in an in-flight map before awaiting and clean it up in finally.",
+  };
+  const r2 = assessApplicability(dedupeQuery, dedupeFix, { similarity: 0.8, rerankScore: 0.79 });
+  assert.equal(r2.verdict, "APPLICABLE");
+  assert.equal(r2.contradictions.length, 0);
+});
+
