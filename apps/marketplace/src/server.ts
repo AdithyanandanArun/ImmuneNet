@@ -5,6 +5,7 @@ import { explore, vaccineDetail } from "./pages/vaccines.ts";
 import { jobPage, jobsPage, patchLookupPage, patchPage, repositoriesPage, repositoryPage, runPage } from "./pages/organization.ts";
 import { publishPage } from "./pages/publish.ts";
 import { fixesPage } from "./pages/fixes.ts";
+import { homePage } from "./pages/home.ts";
 import { accountPage, apiMessage, devicePage, loginPage, signupPage, type ApiKey, type Me, type OrgKind, type Organization } from "./pages/account.ts";
 import { apiRequest, isUuid, publicApiUrl, RegistryError, type ApiResponse } from "./registry-client.ts";
 
@@ -45,7 +46,7 @@ function segment(pathname: string, prefix: string): string | null {
 
 const notFoundPage = (): Page => ({
   status: 404,
-  html: layout("Not found", `<section class="notice"><p class="eyebrow">404</p><h1>Page not found</h1><p>The requested marketplace page does not exist.</p><a class="button" href="/">Explore vaccines</a></section>`),
+  html: layout("Not found", `<section class="notice"><p class="eyebrow">404</p><h1>Page not found</h1><p>The requested marketplace page does not exist.</p><a class="button" href="/explore">Explore vaccines</a></section>`),
 });
 
 // Organization pages hold registry data behind a server-side token, and account pages hold session state.
@@ -506,11 +507,11 @@ async function postAccount(context: Context, path: string, csrfToken: string, fo
 async function handleForm(context: Context): Promise<Page> {
   const form = await readForm(context.request);
   if (form === "too-large") {
-    return htmlPage(413, layout("Form too large", notice("Form too large", `<p>The submitted form exceeds the size limit. Refresh the page and try again.</p><a class="button secondary" href="/">Back to Explore</a>`, "error")));
+    return htmlPage(413, layout("Form too large", notice("Form too large", `<p>The submitted form exceeds the size limit. Refresh the page and try again.</p><a class="button secondary" href="/explore">Back to Explore</a>`, "error")));
   }
   const submitted = form.get("_csrf");
   if (!csrfMatches(context.cookies, submitted)) {
-    return htmlPage(403, layout("Request rejected", notice("This form has expired", `<p>Refresh the page and submit the form again.</p><a class="button secondary" href="/">Back to Explore</a>`, "error")));
+    return htmlPage(403, layout("Request rejected", notice("This form has expired", `<p>Refresh the page and submit the form again.</p><a class="button secondary" href="/explore">Back to Explore</a>`, "error")));
   }
   const { pathname } = context.url;
   const csrfToken = submitted as string;
@@ -526,7 +527,8 @@ async function handleForm(context: Context): Promise<Page> {
 async function route(context: Context): Promise<Page> {
   const { url } = context;
   const { pathname } = url;
-  if (pathname === "/") return explore(url);
+  if (pathname === "/") return homePage();
+  if (pathname === "/explore") return explore(url);
   if (pathname === "/fixes") return fixesPage(url);
   if (pathname.startsWith("/vaccines/")) return vaccineDetail(segment(pathname, "/vaccines/"));
   if (pathname === "/repositories") return repositoriesPage();
@@ -548,7 +550,7 @@ async function route(context: Context): Promise<Page> {
 
 // --- Observability ---------------------------------------------------------------------------------------------------
 
-const exactRoutes = new Set(["/", "/fixes", "/repositories", "/jobs", "/patches", "/publish", "/login", "/signup", "/logout", "/account",
+const exactRoutes = new Set(["/", "/explore", "/fixes", "/repositories", "/jobs", "/patches", "/publish", "/login", "/signup", "/logout", "/account",
   "/account/orgs", "/account/active-org", "/account/org-sharing", "/account/tokens", "/account/tokens/revoke", "/account/import-community",
   "/auth/device", "/auth/github/start", "/auth/github/callback",
   "/healthz", "/readyz", "/metrics"]);
@@ -630,7 +632,7 @@ const server = createServer(async (request, response) => {
     try {
       write(response, await handleForm(context), url.pathname);
     } catch {
-      write(response, { status: 500, html: layout("Marketplace error", `<section class="notice error" role="alert"><h1>Marketplace error</h1><p>The page could not be processed. Try again later.</p><a class="button" href="/">Explore vaccines</a></section>`) }, url.pathname);
+      write(response, { status: 500, html: layout("Marketplace error", `<section class="notice error" role="alert"><h1>Marketplace error</h1><p>The page could not be processed. Try again later.</p><a class="button" href="/explore">Explore vaccines</a></section>`) }, url.pathname);
     }
     return;
   }
@@ -652,7 +654,7 @@ const server = createServer(async (request, response) => {
     page = await route(context);
   } catch {
     // Route handlers already map registry failures. Anything left is an internal fault, reported without detail.
-    page = { status: 500, html: layout("Marketplace error", `<section class="notice error" role="alert"><h1>Marketplace error</h1><p>The page could not be rendered. Try again later.</p><a class="button" href="/">Explore vaccines</a></section>`) };
+    page = { status: 500, html: layout("Marketplace error", `<section class="notice error" role="alert"><h1>Marketplace error</h1><p>The page could not be rendered. Try again later.</p><a class="button" href="/explore">Explore vaccines</a></section>`) };
   }
   write(response, page, url.pathname);
 });

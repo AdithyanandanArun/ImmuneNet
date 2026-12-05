@@ -275,10 +275,17 @@ after(async () => {
   await fixture?.close();
 });
 
-describe("public Explore and vaccine pages", () => {
+describe("public landing, Explore, and vaccine pages", () => {
+  test("landing page shows the hero and design without gradients", async () => {
+    const reply = await send(main.base, "/");
+    assert.equal(reply.status, 200);
+    assert.match(reply.body, /Fix it once\. Give every agent the answer\./);
+    assert.ok(!reply.body.toLowerCase().includes("gradient"));
+  });
+
   test("Explore lists published vaccines, links every page, and sends no token", async () => {
     const before = registryCalls();
-    const reply = await send(main.base, "/");
+    const reply = await send(main.base, "/explore");
     assert.equal(reply.status, 200);
     assert.match(reply.body, /Regression vaccines/);
     assert.match(reply.body, /Stale completion guard/);
@@ -522,6 +529,7 @@ describe("token and configuration states", () => {
 
   test("public pages keep working without a token", async () => {
     assert.equal((await send(anonymous.base, "/")).status, 200);
+    assert.equal((await send(anonymous.base, "/explore")).status, 200);
     assert.equal((await send(anonymous.base, `/publish?digest=${encodeURIComponent(PUBLISHED)}`)).status, 200);
   });
 
@@ -545,7 +553,7 @@ describe("token and configuration states", () => {
     const wizard = await send(unreachable.base, `/publish?digest=${encodeURIComponent(PUBLISHED)}`);
     assert.equal(wizard.status, 503);
     assert.match(wizard.body, /name="digest"/);
-    assert.equal((await send(unreachable.base, "/")).status, 503);
+    assert.equal((await send(unreachable.base, "/explore")).status, 503);
   });
 
   test("a marketplace started with a malformed token refuses to start without echoing it", async () => {

@@ -65,7 +65,7 @@ export async function fixesPage(url: URL): Promise<Page> {
         <label>License<select name="license"><option value="">Any license</option>${licenses.map((value) => `<option value="${escapeHtml(value)}"${filters.get("license") === value ? " selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></label>
         <button class="button" type="submit">Apply filters</button>
       </form></section>
-      <section class="results" aria-labelledby="community-fixes-title"><div class="section-head"><h2 id="community-fixes-title">${escapeHtml(totalFiltered)} fixes${escapeHtml(rangeLabel)}</h2>${filters.size ? `<a class="quiet-link" href="/fixes">Clear filters</a>` : ""}</div>${cards || `<div class="empty-state"><span class="empty-mark" aria-hidden="true">—</span><h3>No fixes found</h3><p>Try broader search terms or clear the filters.</p></div>`}${pager}</section>`;
+      <section class="results" aria-labelledby="community-fixes-title"><div class="section-head"><h2 id="community-fixes-title">${escapeHtml(totalFiltered)} fixes${escapeHtml(rangeLabel)}</h2>${filters.size ? `<a class="quiet-link" href="/fixes">Clear filters</a>` : ""}</div>${cards || `<div class="empty-state"><h3>No fixes found</h3><p>Try broader search terms or clear the filters.</p></div>`}${pager}</section>`;
     return { status: 200, html: layout("Community fix library", body, "fixes") };
   } catch (error) {
     if (error instanceof RegistryError && error.status === 422) return { status: 422, html: layout("Invalid filter", '<section class="notice"><h1>Invalid filter</h1><a class="button" href="/fixes">Clear filters</a></section>', "fixes") };

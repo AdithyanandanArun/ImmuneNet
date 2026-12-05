@@ -72,7 +72,7 @@ export async function repositoriesPage(): Promise<Page> {
     const items = Array.isArray(data.items) ? data.items : [];
     const list = items.length
       ? `<div class="table-wrap"><table class="data-table"><caption class="sr-only">Repositories in this organization</caption><thead><tr><th scope="col">Repository</th><th scope="col">Identifier</th></tr></thead><tbody>${items.map((item) => `<tr><th scope="row"><a href="/repositories/${encodeURIComponent(item.id)}">${escapeHtml(item.repoRef)}</a></th><td class="mono break-word">${escapeHtml(item.id)}</td></tr>`).join("")}</tbody></table></div>`
-      : `<div class="empty-state"><span class="empty-mark" aria-hidden="true">—</span><h3>No repositories yet</h3><p>Repositories appear here after they are registered with this organization.</p></div>`;
+      : `<div class="empty-state"><h3>No repositories yet</h3><p>Repositories appear here after they are registered with this organization.</p></div>`;
     return {
       status: 200,
       html: layout("Repositories", `<section class="page-heading"><p class="eyebrow">ORGANIZATION</p><h1>Repositories</h1><p>Repositories registered to this organization, with their latest indexed snapshot and vaccine subscriptions.</p></section>${list}`, "repositories"),
@@ -133,7 +133,7 @@ export async function jobsPage(url: URL): Promise<Page> {
     const next = isUuid(data.nextCursor) ? data.nextCursor : null;
     const table = items.length
       ? `<div class="table-wrap"><table class="data-table"><caption class="sr-only">Organization jobs in identifier order</caption><thead><tr><th scope="col">Job</th><th scope="col">Kind</th><th scope="col">State</th><th scope="col">Created</th></tr></thead><tbody>${items.map((job) => `<tr><th scope="row"><a href="/jobs/${encodeURIComponent(job.id)}" class="mono">${escapeHtml(job.id)}</a></th><td>${escapeHtml(job.kind)}</td><td>${badge(job.state)}</td><td><time datetime="${escapeHtml(job.createdAt)}">${escapeHtml(job.createdAt)}</time></td></tr>`).join("")}</tbody></table></div>`
-      : `<div class="empty-state"><span class="empty-mark" aria-hidden="true">—</span><h3>No jobs on this page</h3><p>${cursor ? "This page is empty. Return to the first page." : "Jobs created for this organization appear here."}</p></div>`;
+      : `<div class="empty-state"><h3>No jobs on this page</h3><p>${cursor ? "This page is empty. Return to the first page." : "Jobs created for this organization appear here."}</p></div>`;
     const pager = `<nav class="pagination pager" aria-label="Job pages">${cursor ? `<a class="button secondary" href="/jobs">First page</a>` : ""}${next ? `<a class="button secondary" href="/jobs?cursor=${encodeURIComponent(next)}">Next page <span aria-hidden="true">→</span></a>` : ""}</nav>`;
     const body = `<section class="page-heading"><p class="eyebrow">ORGANIZATION</p><h1>Run console</h1><p>Background jobs for this organization. Jobs are listed in identifier order, and each page continues from the last identifier.</p></section>${table}${cursor || next ? pager : ""}`;
     return { status: 200, html: layout("Run console", body, "jobs") };

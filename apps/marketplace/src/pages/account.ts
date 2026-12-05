@@ -251,7 +251,7 @@ function quickstart(sieProxyEnabled: boolean): string {
   const sie = sieProxyEnabled
     ? `<span class="status verified">Hosted SIE proxy active</span> Embedding and reranking run on the hosted proxy, so no local Docker or SIE setup is needed.`
     : `<span class="status neutral">Hosted SIE proxy off</span> This API instance does not proxy SIE. Retrieval needs a local SIE setup.`;
-  return `<section class="detail-panel quickstart" aria-labelledby="quickstart-title">
+  return `<section class="detail-panel quickstart" id="quickstart" aria-labelledby="quickstart-title">
     <p class="eyebrow">60-SECOND SETUP · NO API KEYS NEEDED</p>
     <h2 id="quickstart-title">MCP quickstart</h2>
     <p class="muted quickstart-sie">${sie}</p>
@@ -317,7 +317,7 @@ function tokensPanel(me: Me, tokens: ApiKey[], csrfToken: string): string {
   }).join("");
   const table = tokens.length
     ? `<div class="table-wrap"><table class="data-table"><caption class="sr-only">Connected CLI sessions and API keys for the active organization</caption><thead><tr><th scope="col">Label</th><th scope="col">Prefix</th><th scope="col">Scopes</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>`
-    : `<div class="empty-state"><span class="empty-mark" aria-hidden="true">◇</span><h3>No connected devices or API keys yet</h3><p>Run <code>immunenet auth login</code> to connect automatically, or mint a CI key above for headless runners.</p></div>`;
+    : `<div class="empty-state"><span class="empty-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="4" y="5" width="16" height="14" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M8 10h8M8 14h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span><h3>No connected devices or API keys yet</h3><p>Run <code>immunenet auth login</code> to connect automatically, or mint a CI key above for headless runners.</p></div>`;
   return `<section class="detail-panel" aria-labelledby="tokens-title">
     <p class="eyebrow">CONNECTED DEVICES &amp; CI KEYS</p>
     <h2 id="tokens-title">CLI sessions &amp; API tokens</h2>

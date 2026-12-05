@@ -4,7 +4,7 @@ import { RegistryError } from "./registry-client.ts";
 const css = await readFile(new URL("./style.css", import.meta.url), "utf8");
 
 export type Page = { status: number; html: string; location?: string; cookies?: string[] };
-export type Section = "explore" | "fixes" | "repositories" | "jobs" | "patches" | "publish" | "account";
+export type Section = "home" | "explore" | "fixes" | "repositories" | "jobs" | "patches" | "publish" | "account";
 
 export const escapeHtml = (value: unknown): string => String(value ?? "").replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -23,19 +23,20 @@ export function badge(state: unknown, label?: string): string {
   return `<span class="status ${statusClass(state)}">${escapeHtml(text)}</span>`;
 }
 
-const navigation: [Section, string, string][] = [
-  ["explore", "/", "Explore"],
-  ["fixes", "/fixes", "Fix library"],
-  ["repositories", "/repositories", "Repositories"],
-  ["jobs", "/jobs", "Run console"],
-  ["patches", "/patches", "Repair review"],
-  ["publish", "/publish", "Publish"],
-  ["account", "/account", "Account"],
-];
+const mark = `<svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 3.5 27 10v12L16 28.5 5 22V10l11-6.5Z" stroke="currentColor" stroke-width="1.8"/><path d="M11 18.5V13l5-3 5 3v5.5l-5 3-5-3Z" stroke="currentColor" stroke-width="1.8"/><path d="M16 10v11.5M11 13l10 5.5" stroke="currentColor" stroke-width="1.4"/></svg>`;
+
+function footer(): string {
+  return `<footer class="site-footer"><div class="footer-top"><div class="footer-brand"><a class="brand" href="/">${mark}<span>ImmuneNet</span></a><p>Shared, verified bug-fix memory for coding agents.</p></div>
+    <nav class="footer-col" aria-label="Explore"><h2>Explore</h2><a href="/fixes">Fix library</a><a href="/repositories">Repositories</a><a href="/jobs">Run console</a><a href="/patches">Repair review</a><a href="/explore">Vaccine registry</a></nav>
+    <nav class="footer-col" aria-label="Workspace"><h2>Workspace</h2><a href="/signup">Sign up</a><a href="/login">Sign in</a><a href="/account">Account</a></nav>
+    <nav class="footer-col" aria-label="Learn"><h2>Learn</h2><a href="/account#quickstart">Quickstart</a><a href="/publish">Publish a fix</a></nav></div><div class="footer-bottom">© ImmuneNet</div></footer>`;
+}
 
 export function layout(title: string, body: string, section?: Section): string {
-  const links = navigation.map(([key, href, label]) =>
-    `<a href="${href}"${key === section ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+  const home = section === "home";
+  const links = home
+    ? `<a href="/#how-it-works">How it works</a><a href="/fixes">Fix library</a><a href="/#workspaces">For teams</a><a href="/explore">Explore</a>`
+    : `<a href="/fixes"${section === "fixes" ? ' aria-current="page"' : ""}>Fix library</a><a href="/explore"${section === "explore" ? ' aria-current="page"' : ""}>Explore</a><a href="/repositories"${section === "repositories" ? ' aria-current="page"' : ""}>Repositories</a><a href="/jobs"${section === "jobs" ? ' aria-current="page"' : ""}>Run console</a><a href="/patches"${section === "patches" ? ' aria-current="page"' : ""}>Repair review</a><a href="/publish"${section === "publish" ? ' aria-current="page"' : ""}>Publish</a><a href="/account"${section === "account" ? ' aria-current="page"' : ""}>Account</a>`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -43,16 +44,19 @@ export function layout(title: string, body: string, section?: Section): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>${escapeHtml(title)} · ImmuneNet</title>
+  <meta name="description" content="Shared, verified bug-fix memory for coding agents.">
   <style>${css}</style>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
-  <header class="topbar">
-    <a class="brand" href="/" aria-label="ImmuneNet Marketplace home"><span class="brand-mark" aria-hidden="true">I</span><span>ImmuneNet<span class="brand-sub">MARKETPLACE</span></span></a>
+  <header class="site-nav">
+    <a class="brand" href="/" aria-label="ImmuneNet home">${mark}<span>ImmuneNet</span></a>
     <nav aria-label="Main navigation">${links}</nav>
-    <span class="connection"><span class="connection-dot" aria-hidden="true"></span>Public registry</span>
+    <details class="nav-menu"><summary aria-label="Open navigation">Menu</summary><nav aria-label="Mobile navigation">${links}<a href="/login">Sign in</a><a href="/account">Account</a></nav></details>
+    <div class="nav-actions"><a href="/login">Sign in</a><a class="button" href="/signup">Get started</a></div>
   </header>
-  <main id="main" tabindex="-1">${body}</main>
+  <main id="main" tabindex="-1">${home ? body : `<div class="page-shell">${body}</div>`}</main>
+  ${footer()}
 </body>
 </html>`;
 }
@@ -65,14 +69,14 @@ export function notice(heading: string, bodyHtml: string, kind: "error" | "warni
 export function notFound(subject: string): Page {
   return {
     status: 404,
-    html: layout(`${subject} not found`, notice(`${subject} not found`, `<p>No record matches this link in the registry.</p><a class="button" href="/">Back to Explore</a>`), undefined),
+    html: layout(`${subject} not found`, notice(`${subject} not found`, `<p>No record matches this link in the registry.</p><a class="button" href="/explore">Back to Explore</a>`), undefined),
   };
 }
 
 export function tokenRequired(subject: string): Page {
   return {
     status: 503,
-    html: layout(`${subject} · API token`, `<section class="notice warning" aria-labelledby="token-title"><p class="eyebrow">ORGANIZATION VIEW</p><h1 id="token-title">Organization views need an API token</h1><p>${escapeHtml(subject)} reads organization data from the registry API. Set <code>IMMUNENET_MARKETPLACE_API_TOKEN</code> on the marketplace server to a bearer token with the <code>read</code> scope, then restart the marketplace.</p><p class="muted">Public pages such as Explore and Publish work without a token.</p><a class="button secondary" href="/">Back to Explore</a></section>`),
+    html: layout(`${subject} · API token`, `<section class="notice warning" aria-labelledby="token-title"><p class="eyebrow">ORGANIZATION VIEW</p><h1 id="token-title">Organization views need an API token</h1><p>${escapeHtml(subject)} reads organization data from the registry API. Set <code>IMMUNENET_MARKETPLACE_API_TOKEN</code> on the marketplace server to a bearer token with the <code>read</code> scope, then restart the marketplace.</p><p class="muted">Public pages such as Explore and Publish work without a token.</p><a class="button secondary" href="/explore">Back to Explore</a></section>`),
   };
 }
 
@@ -100,6 +104,6 @@ export function upstreamPage(error: unknown, subject: string, section?: Section)
   const kind = problem.status === 404 ? "info" : "error";
   return {
     status: problem.status,
-    html: layout(problem.heading, notice(problem.heading, `<p>${escapeHtml(problem.message)}</p><a class="button" href="/">Back to Explore</a>`, kind), section),
+    html: layout(problem.heading, notice(problem.heading, `<p>${escapeHtml(problem.message)}</p><a class="button" href="/explore">Back to Explore</a>`, kind), section),
   };
 }

@@ -31,7 +31,7 @@ function exploreUrl(params: URLSearchParams, cursor?: string | null): string {
   if (cursor) next.set("cursor", cursor);
   else next.delete("cursor");
   const query = next.toString();
-  return query ? `/?${query}` : "/";
+  return query ? `/explore?${query}` : "/explore";
 }
 
 export async function explore(url: URL): Promise<Page> {
@@ -45,7 +45,7 @@ export async function explore(url: URL): Promise<Page> {
     const items = Array.isArray(data.items) ? data.items : [];
     const body = `<section class="page-heading"><h1>Regression vaccines</h1><p>Browse portable checks for JavaScript and TypeScript behavior.</p></section>
       <section class="filter-panel" aria-labelledby="filter-title"><h2 id="filter-title">Filter vaccines</h2>
-      <form action="/" method="get" role="search">
+      <form action="/explore" method="get" role="search">
         <label class="query-label">Capability or failure family<input name="q" value="${escapeHtml(filters.get("q"))}" placeholder="e.g. queued cancellation" autocomplete="off"></label>
         <label>Failure family<select name="family"><option value="">Any family</option>${[
           ["stale_completion", "Stale completion"], ["queued_cancellation", "Queued cancellation"], ["duplicate_execution", "Duplicate execution"],
@@ -56,12 +56,12 @@ export async function explore(url: URL): Promise<Page> {
         <label>Version<input name="version" value="${escapeHtml(filters.get("version"))}" placeholder="e.g. 1.2.0"></label>
         <button class="button" type="submit">Apply filters</button>
       </form></section>
-      <section class="results" aria-labelledby="results-title"><div class="section-head"><h2 id="results-title">Vaccines</h2>${filters.size ? `<a class="quiet-link" href="/">Clear filters</a>` : ""}</div>
-      ${items.length ? `<div class="vaccine-list">${items.map((item) => `<article class="vaccine-card"><div class="card-top"><span class="family">${escapeHtml(String(item.failureFamily ?? "").replaceAll("_", " "))}</span>${badge(item.state)}</div><h3><a href="/vaccines/${encodeURIComponent(item.digest)}">${escapeHtml(item.title)}</a></h3><p class="contract">${escapeHtml(item.contract)}</p><dl class="meta-grid"><div><dt>Version</dt><dd>${escapeHtml(item.version)}</dd></div><div><dt>Qualification</dt><dd>${escapeHtml(item.level)}</dd></div><div><dt>Vaccine ID</dt><dd class="mono">${escapeHtml(item.id)}</dd></div></dl></article>`).join("")}</div>${data.nextCursor ? `<nav class="pagination" aria-label="Vaccine results pages"><a class="button secondary" href="${escapeHtml(exploreUrl(filters, data.nextCursor))}">Next page <span aria-hidden="true">→</span></a></nav>` : ""}` : `<div class="empty-state"><span class="empty-mark" aria-hidden="true">—</span><h3>No vaccines found</h3><p>Try a broader capability, family, level, or version filter.</p><p><a class="button" href="/fixes">Browse open-source fix library</a> <a class="button secondary" href="/signup">Create workspace &amp; API key</a></p></div>`}</section>`;
+      <section class="results" aria-labelledby="results-title"><div class="section-head"><h2 id="results-title">Vaccines</h2>${filters.size ? `<a class="quiet-link" href="/explore">Clear filters</a>` : ""}</div>
+      ${items.length ? `<div class="vaccine-list">${items.map((item) => `<article class="vaccine-card"><div class="card-top"><span class="family">${escapeHtml(String(item.failureFamily ?? "").replaceAll("_", " "))}</span>${badge(item.state)}</div><h3><a href="/vaccines/${encodeURIComponent(item.digest)}">${escapeHtml(item.title)}</a></h3><p class="contract">${escapeHtml(item.contract)}</p><dl class="meta-grid"><div><dt>Version</dt><dd>${escapeHtml(item.version)}</dd></div><div><dt>Qualification</dt><dd>${escapeHtml(item.level)}</dd></div><div><dt>Vaccine ID</dt><dd class="mono">${escapeHtml(item.id)}</dd></div></dl></article>`).join("")}</div>${data.nextCursor ? `<nav class="pagination" aria-label="Vaccine results pages"><a class="button secondary" href="${escapeHtml(exploreUrl(filters, data.nextCursor))}">Next page <span aria-hidden="true">→</span></a></nav>` : ""}` : `<div class="empty-state"><h3>No vaccines found</h3><p>Try a broader capability, family, level, or version filter.</p><p><a class="button" href="/fixes">Browse open-source fix library</a> <a class="button secondary" href="/signup">Create workspace &amp; API key</a></p></div>`}</section>`;
     return { status: 200, html: layout("Explore vaccines", body, "explore") };
   } catch (error) {
     if (error instanceof RegistryError && error.status === 422) {
-      return { status: 422, html: layout("Invalid filter", '<section class="notice"><h1>Invalid filter</h1><a class="button" href="/">Clear filters</a></section>', "explore") };
+      return { status: 422, html: layout("Invalid filter", '<section class="notice"><h1>Invalid filter</h1><a class="button" href="/explore">Clear filters</a></section>', "explore") };
     }
     return upstreamPage(error, "Vaccines", "explore");
   }
@@ -74,7 +74,7 @@ function listSection(title: string, values: unknown): string {
 
 export async function vaccineDetail(digest: string | null): Promise<Page> {
   if (digest === null || !digestPattern.test(digest)) {
-    return { status: 400, html: layout("Invalid digest", `<section class="notice error" role="alert"><h1>Invalid vaccine digest</h1><p>The vaccine digest is malformed.</p><a class="button" href="/">Explore vaccines</a></section>`, "explore") };
+    return { status: 400, html: layout("Invalid digest", `<section class="notice error" role="alert"><h1>Invalid vaccine digest</h1><p>The vaccine digest is malformed.</p><a class="button" href="/explore">Explore vaccines</a></section>`, "explore") };
   }
   try {
     const { data, status } = await registryGet<VaccineDetail>(`/api/v1/versions/${encodeURIComponent(digest)}`);
@@ -86,7 +86,7 @@ export async function vaccineDetail(digest: string | null): Promise<Page> {
     const sourceUrl = safeSourceUrl(provenance.source_url);
     const evidence = Array.isArray(data.evidence) ? data.evidence : [];
     const controls = Array.isArray(manifest.controls) ? manifest.controls.map((control) => control?.id) : [];
-    const body = `<p class="breadcrumb"><a href="/">Explore</a><span aria-hidden="true">/</span><span>Vaccine detail</span></p>
+    const body = `<p class="breadcrumb"><a href="/explore">Explore</a><span aria-hidden="true">/</span><span>Vaccine detail</span></p>
       ${status === 410 ? `<div class="revoked-banner" role="alert"><strong>Revoked version</strong><span>This digest has been revoked and must not be used.</span></div>` : ""}
       <section class="detail-heading"><div><p class="eyebrow">${escapeHtml(family)} / ${escapeHtml(data.id)}</p><h1>${escapeHtml(data.title)}</h1><p class="lead">${escapeHtml(data.contract)}</p></div><div class="heading-status">${badge(state)}</div></section>
       <div class="detail-grid"><div class="detail-main">
@@ -104,7 +104,7 @@ export async function vaccineDetail(digest: string | null): Promise<Page> {
     return { status, html: layout(`${data.title} · ${data.version}`, body, "explore") };
   } catch (error) {
     if (error instanceof RegistryError && error.status === 404) {
-      return { status: 404, html: layout("Vaccine unavailable", '<section class="notice"><h1>Vaccine unavailable</h1><p>No published version matches this digest.</p><a class="button" href="/">Explore vaccines</a></section>', "explore") };
+      return { status: 404, html: layout("Vaccine unavailable", '<section class="notice"><h1>Vaccine unavailable</h1><p>No published version matches this digest.</p><a class="button" href="/explore">Explore vaccines</a></section>', "explore") };
     }
     return upstreamPage(error, "Vaccine", "explore");
   }
