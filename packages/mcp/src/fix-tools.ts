@@ -10,7 +10,7 @@ import { formatCompactArtifact, upgradeFixToArtifact } from "./fix-artifacts.ts"
 import { extractFailureContext } from "./fix-context.ts";
 import { compatibleFixMechanism, compareKnownResolutions } from "./fix-mechanism.ts";
 import { AdapterCache, matchDeterministicTemplate, renderRepairGuidance, runIsolatedRegressionCheck, selectExecutionPath } from "./fix-repair.ts";
-import { analyzeImplementationRequest, detectProtectedCapabilityChanges, isEvidenceValid } from "@immunenet/engine";
+import { analyzeImplementationRequest, detectProtectedCapabilityChanges, exploreScenario, isEvidenceValid } from "@immunenet/engine";
 import {
   currentBranch, detectRepoLanguage, diffSinceSnapshot, driftedSinceEvidence, environmentHash, fixDatabasePath, gitChangedPaths, hashRepoFiles, ImmunityConfigError,
   isSharedBranch, loadImmunity, protectInLock, readSnapshot, removeSnapshot, restoreSnapshot, runGuard, saveImmunity, snapshotFiles,
@@ -667,6 +667,32 @@ export function registerFixTools(server: McpServer) {
       return result({ status: guard.exitCode === 0 ? "PASS" : guard.exitCode === 1 ? "FAIL" : "INCONCLUSIVE", exitCode: guard.exitCode, touched, results: guard.results });
     } catch (error) {
       return repoError(error);
+    }
+  });
+
+  server.registerTool("discover_failures", {
+    description: "Explore a scenario module (.immunenet/scenarios/*.mjs: operations over this repo's code plus an invariant) with timing, interleaving, cancellation, retry and state-transition variations to find new failure variants. Returns confirmed, minimized counterexamples; optionally emits regression tests and qualifies them against a corrected checkout.",
+    inputSchema: z.strictObject({
+      repoPath: repoPathInput, scenario: relPath, seed: z.number().int().min(1).max(2 ** 31).optional(),
+      maxRuns: z.number().int().min(1).max(500).optional(), budgetMs: z.number().int().min(1_000).max(300_000).optional(),
+      correctedRepoPath: repoPathInput.optional(), emitDir: relPath.optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, async ({ repoPath, scenario, seed, maxRuns, budgetMs, correctedRepoPath, emitDir }) => {
+    try {
+      const explored = await exploreScenario({
+        repo: resolve(repoPath), scenario, maxRuns: maxRuns ?? 60, budgetMs: budgetMs ?? 60_000,
+        ...(seed ? { seed } : {}), ...(correctedRepoPath ? { correctedRepo: resolve(correctedRepoPath) } : {}), ...(emitDir ? { emitDir } : {}),
+      });
+      return result({
+        status: explored.status, runs: explored.runs, baseline: explored.baseline, coverageBlocks: explored.coverage.blocks,
+        discoveries: explored.discoveries.map(item => ({
+          status: item.status, violation: item.violation, operators: item.operators, minimized: item.minimized,
+          ...(item.testFile ? { testFile: item.testFile } : {}), ...(item.derivative ? { derivative: item.derivative } : {}),
+        })),
+      });
+    } catch (error) {
+      return result({ status: "INVALID_SCENARIO", reason: error instanceof Error ? error.message.slice(0, 300) : "Scenario failed" }, true);
     }
   });
 

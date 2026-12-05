@@ -18,7 +18,7 @@ test("client discovers and inspects the queued cancellation vaccine through stdi
   try {
     const listed = await client.listTools();
     assert.deepEqual(listed.tools.map(({ name }) => name).sort(), [
-      "check_protected_changes", "discover_vaccines", "inspect_vaccine", "list_fixes", "preflight_change", "prepare_repair",
+      "check_protected_changes", "discover_failures", "discover_vaccines", "inspect_vaccine", "list_fixes", "preflight_change", "prepare_repair",
       "read_check_evidence", "report_fix_outcome", "retire_fix", "rollback_repair", "run_approved_checks", "save_fix", "search_fixes",
       "verify_repair",
     ]);
