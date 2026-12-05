@@ -450,3 +450,52 @@ test("preflight and guard CLI hooks inject constraints and report regressions wi
     assert.match(await readFile(join(directory, ".github/workflows/immunenet-guard.yml"), "utf8"), /immunenet@latest guard --json/);
   });
 });
+
+test("immunity pull holds teammate commands as unresolved until approved", async () => {
+  const { createServer } = await import("node:http");
+  const { execFileSync } = await import("node:child_process");
+  const remoteEntry = {
+    digest: "shared-check", title: "Shared check", state: "protected", watchPaths: ["src/a.mjs"],
+    environment: { runtime: "node", dependencyHash: "x" },
+    check: { command: ["node", "-e", "process.exit(0)"], testPaths: ["src/a.mjs"] },
+    cachedEvidence: { sourceHash: "s", envHash: "x", artifactDigest: "shared-check", status: "PASS", verifiedAt: "2026-12-05T10:00:00.000Z", outputDigest: "o" },
+  };
+  let pushed: unknown;
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    assert.equal(request.headers.authorization, "Bearer test-token");
+    if (request.method === "POST") { pushed = JSON.parse(body); response.end(JSON.stringify({ accepted: 1 })); return; }
+    response.end(JSON.stringify({ entries: [remoteEntry, { ...remoteEntry, digest: "escape", watchPaths: ["../../etc/passwd"] }] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  try {
+    await withRepository(async (directory) => {
+      execFileSync("git", ["init", "-q"], { cwd: directory });
+      execFileSync("git", ["remote", "add", "origin", "git@github.com:example/app.git"], { cwd: directory });
+      const env = { ...process.env, IMMUNENET_API_URL: `http://127.0.0.1:${port}`, IMMUNENET_API_TOKEN: "test-token" };
+      const { spawn } = await import("node:child_process");
+      const run = (...args: string[]) => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+        const child = spawn(process.execPath, [executable, ...args], { env });
+        let stdout = ""; let stderr = "";
+        child.stdout.on("data", (d) => { stdout += d; }); child.stderr.on("data", (d) => { stderr += d; });
+        child.on("close", (status) => resolve({ status, stdout, stderr }));
+      });
+      const pull = await run("immunity", "pull", "--repo", directory, "--json");
+      assert.equal(pull.status, 0, pull.stderr);
+      assert.deepEqual(JSON.parse(pull.stdout), { pulled: 2, merged: 1, needsApproval: 1 });
+      const lock = JSON.parse(await readFile(join(directory, ".immunenet/immunity.lock.json"), "utf8"));
+      assert.equal(lock.vaccines.length, 1);
+      assert.equal(lock.vaccines[0].state, "unresolved");
+      const guard = JSON.parse((await run("guard", "--repo", directory, "--json")).stdout);
+      assert.equal(guard.results[0].status, "SKIPPED", "unapproved commands never run");
+      assert.equal((await run("immunity", "approve", "shared-check", "--repo", directory)).status, 0);
+      assert.equal(JSON.parse(await readFile(join(directory, ".immunenet/immunity.lock.json"), "utf8")).vaccines[0].state, "applicable");
+      assert.equal((await run("immunity", "push", "--repo", directory)).status, 0);
+      assert.equal((pushed as { entries: unknown[] }).entries.length, 1);
+    });
+  } finally {
+    server.close();
+  }
+});

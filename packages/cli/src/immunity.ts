@@ -140,7 +140,7 @@ function newerEvidence(a: ImmunityEntryV2 | undefined, b: ImmunityEntryV2) {
 
 export async function runImmunityCommand(args: string[]): Promise<number> {
   const [action, ...rest] = args;
-  const { values } = parseArgs({ args: rest, options: { repo: { type: "string" }, json: { type: "boolean" } } });
+  const { values } = parseArgs({ args: rest, allowPositionals: true, options: { repo: { type: "string" }, json: { type: "boolean" } } });
   const root = gitRoot(resolve(values.repo ?? "."));
   if (action === "list") {
     const lock = loadImmunity(root);
@@ -149,7 +149,24 @@ export async function runImmunityCommand(args: string[]): Promise<number> {
     else for (const entry of lock.vaccines) console.log(`${entry.state.padEnd(10)} ${entry.title ?? entry.digest}  watches ${entry.watchPaths.join(", ")}`);
     return 0;
   }
-  if (action !== "push" && action !== "pull") throw new Error("Usage: immunenet immunity list|push|pull [--repo <path>] [--json]");
+  if (action === "approve" || action === "reject") {
+    const { positionals } = parseArgs({ args: rest, allowPositionals: true, options: { repo: { type: "string" }, json: { type: "boolean" } } });
+    const lock = loadImmunity(root);
+    const entry = lock.vaccines.find(item => positionals.includes(item.digest) || (item.fixId && positionals.includes(item.fixId)));
+    if (!entry) throw new Error(`Usage: immunenet immunity ${action} <digest> [--repo <path>]`);
+    if (action === "approve") {
+      if (!entry.check) throw new Error("This entry has no executable check");
+      console.error(`Approving command: ${JSON.stringify(entry.check.command)}`);
+      entry.state = "applicable";
+    } else {
+      entry.state = "rejected";
+    }
+    delete entry.cachedEvidence;
+    saveImmunity(root, lock);
+    console.log(values.json ? JSON.stringify({ digest: entry.digest, state: entry.state }) : `${entry.digest} is now ${entry.state}.`);
+    return 0;
+  }
+  if (action !== "push" && action !== "pull") throw new Error("Usage: immunenet immunity list|push|pull|approve|reject [--repo <path>] [--json]");
   const sync = configureFixSync();
   if (!sync) throw new Error("Immunity sync requires `immunenet auth login` or IMMUNENET_API_URL/IMMUNENET_API_TOKEN");
   const url = new URL(`/api/v1/immunity/${repositoryKey(root)}`, sync.endpoint);
@@ -166,14 +183,28 @@ export async function runImmunityCommand(args: string[]): Promise<number> {
   const body = await response.json().catch(() => ({})) as { entries?: ImmunityEntryV2[]; code?: string };
   if (!response.ok || !Array.isArray(body.entries)) throw new Error(`Immunity pull failed: ${body.code ?? response.status}`);
   let merged = 0;
+  let needsApproval = 0;
   for (const remote of body.entries) {
+    try {
+      remote.watchPaths = remote.watchPaths.map(path => repoRelative(root, path));
+      if (remote.check) remote.check.testPaths = remote.check.testPaths.map(path => repoRelative(root, path));
+    } catch {
+      continue; // never accept paths that escape the repository
+    }
     const index = local.vaccines.findIndex(entry => entry.digest === remote.digest);
-    if (index === -1) { local.vaccines.push(remote); merged++; }
-    else if (newerEvidence(local.vaccines[index], remote)) { local.vaccines[index] = remote; merged++; }
+    const current = index === -1 ? undefined : local.vaccines[index];
+    if (current && !newerEvidence(current, remote)) continue;
+    // A teammate's command never runs here until a local reviewer approves it (`immunenet immunity approve`).
+    const sameCommand = current?.check && remote.check && JSON.stringify(current.check.command) === JSON.stringify(remote.check.command) &&
+      current.state !== "unresolved";
+    if (remote.check && !sameCommand) { remote.state = "unresolved"; delete remote.cachedEvidence; needsApproval++; }
+    if (index === -1) local.vaccines.push(remote); else local.vaccines[index] = remote;
+    merged++;
   }
   // Evidence is content-addressed: pulled PASS results only count where local sources and environment match.
   saveImmunity(root, local);
-  console.log(values.json ? JSON.stringify({ pulled: body.entries.length, merged }) : `Pulled ${body.entries.length} protection(s); merged ${merged}.`);
+  console.log(values.json ? JSON.stringify({ pulled: body.entries.length, merged, needsApproval })
+    : `Pulled ${body.entries.length} protection(s); merged ${merged}${needsApproval ? `; ${needsApproval} new command(s) await \`immunenet immunity approve <digest>\`` : ""}.`);
   return 0;
 }
 

@@ -49,7 +49,7 @@ const help = `Usage: immunenet <command> [options]
             [--json] [--hook]
   guard [--repo <path>] [--base <ref>]        Re-run protections from .immunenet/immunity.lock.json
         [--all] [--json] [--hook]             (exit 0 pass, 1 regression, 2 inconclusive, 3 invalid)
-  immunity list|push|pull [--repo <path>]     Show or sync this repository's verified immunity state
+  immunity list|push|pull|approve|reject       Show, sync, or review this repository's immunity state
   init --ci [--repo <path>]                   Add a GitHub Actions gate that runs immunenet guard
   replay <evidence.json>                      Re-run one recorded sandbox run and compare its output
   repair --plan <plan.json>                   Verify a reviewed repair against its witness and checks

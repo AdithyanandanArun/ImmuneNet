@@ -6,6 +6,7 @@ import pg from "pg";
 import { canonicalJson, digestJson, parseManifest } from "@immunenet/protocol";
 import { RegistryInputError, registryQueries } from "./registry.ts";
 import { FixSyncError, appendFixEvent, parseFixEvent, readFixFeed } from "./fix-sync.ts";
+import { parseImmunityPush, pullImmunity, pushImmunity } from "./immunity-sync.ts";
 import { AuthError, handleAuthRoute, revokeSelfToken, whoamiPayload } from "./auth.ts";
 import { listAllCommunityFixes, publishCommunityFix } from "./community.ts";
 import { handleSieProxy, probeSieProxy } from "./sie-proxy.ts";
@@ -328,6 +329,13 @@ const server = createServer(async (request, response) => {
         response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, total;dur=${(performance.now() - totalStartedAt).toFixed(1)}`);
         return reply(response, 200, feed);
       }
+      const immunityRead = /^\/api\/v1\/immunity\/([^/]+)$/.exec(pathname);
+      if (immunityRead?.[1]) {
+        if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+        const actor = await authenticate(request, "fixes:read");
+        response.setHeader("cache-control", "no-store");
+        return reply(response, 200, await pullImmunity(pool, actor.orgId, immunityRead[1]));
+      }
       const detail = /^\/api\/v1\/versions\/([^/]+)$/.exec(pathname);
       if (detail?.[1]) {
         const version = await registry.version(decodeURIComponent(detail[1]));
@@ -374,6 +382,14 @@ const server = createServer(async (request, response) => {
       dbLatency("/api/v1/fixes", dbMs);
       response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, total;dur=${(performance.now() - totalStartedAt).toFixed(1)}`);
       return reply(response, result.duplicate ? 200 : 201, { eventId: event.eventId, sequence: result.sequence, duplicate: result.duplicate });
+    }
+    const immunityWrite = /^\/api\/v1\/immunity\/([^/]+)$/.exec(pathname);
+    if (immunityWrite?.[1]) {
+      if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+      const actor = await authenticate(request, "fixes:write");
+      const entries = parseImmunityPush(await jsonBody(request));
+      response.setHeader("cache-control", "no-store");
+      return reply(response, 200, await pushImmunity(pool, actor.orgId, actor.userId, immunityWrite[1], entries));
     }
     if (!writesEnabled) return reply(response, 503, { code: "WRITES_DISABLED", message: "This API instance serves read-only routes" });
     const scope = pathname === "/api/v1/approvals" ? "registry:approve" : pathname === "/api/v1/jobs" || /\/jobs\/[0-9a-f-]+\/cancel$/.test(pathname) ? "jobs:write" : "registry:write";

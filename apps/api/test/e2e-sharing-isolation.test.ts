@@ -130,6 +130,25 @@ test("real API enforces sharing safety, org isolation, auth scopes, device codes
     assert.equal((await call("/api/v1/tokens/" + lowScope.body.item.id + "/revoke", { body: {}, session: personal.session })).status, 200);
     assert.equal((await call("/api/v1/auth/whoami", { token: lowScope.body.token })).status, 401);
 
+    // MEM-06: repository immunity state syncs within an organization, keeps the newest evidence, and stays isolated.
+    const repoKey = randomBytes(16).toString("hex");
+    const immunityEntry = (verifiedAt: string, command = ["npm", "test"]) => ({
+      digest: "sha256:" + "a".repeat(64), state: "protected", watchPaths: ["src/cache.ts"],
+      environment: { runtime: "node24", dependencyHash: "sha256:" + "b".repeat(64) },
+      check: { command, testPaths: ["test/cache.test.ts"] },
+      cachedEvidence: { sourceHash: "s", envHash: "e", artifactDigest: "sha256:" + "a".repeat(64), status: "PASS", verifiedAt, outputDigest: "o" },
+    });
+    const pushed = await call("/api/v1/immunity/" + repoKey, { body: { entries: [immunityEntry("2026-12-05T10:00:00.000Z")] }, token: personalToken.token });
+    assert.equal(pushed.status, 200, pushed.text); assert.equal(pushed.body.accepted, 1);
+    const stale = await call("/api/v1/immunity/" + repoKey, { body: { entries: [immunityEntry("2026-12-01T10:00:00.000Z", ["rm", "-rf", "/"])] }, token: personalToken.token });
+    assert.equal(stale.body.accepted, 0, "older evidence never overwrites newer shared state");
+    const pulled = await call("/api/v1/immunity/" + repoKey, { token: personalToken.token });
+    assert.equal(pulled.status, 200); assert.deepEqual(pulled.body.entries[0].check.command, ["npm", "test"]);
+    assert.deepEqual((await call("/api/v1/immunity/" + repoKey, { token: teamToken.token })).body.entries, [], "immunity state is org-scoped");
+    assert.equal((await call("/api/v1/immunity/not-a-key", { token: personalToken.token })).status, 422);
+    assert.equal((await call("/api/v1/immunity/" + repoKey, { body: { entries: [{ digest: "x", state: "bogus", watchPaths: [] }] }, token: personalToken.token })).status, 422);
+    assert.equal((await call("/api/v1/immunity/" + repoKey)).status, 401);
+
     const ownFeed = await call("/api/v1/fixes?orgId=" + encodeURIComponent(team.org.id), { token: personalToken.token });
     assert.equal(ownFeed.status, 200); assert.equal(JSON.stringify(ownFeed.body).includes(teamMarker), false);
     const otherFixId = teamFix.id as string;
