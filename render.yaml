@@ -19,8 +19,8 @@ services:
     # Applies infra/db migrations via infra/db/migrate.mjs, then starts apps/api.
     dockerCommand: /app/infra/render/start-api.sh
     healthCheckPath: /healthz
-    # Use free for a trial. Free services sleep after inactivity.
-    plan: starter
+    # Free tier ($0; sleeps after 15m inactivity). Upgrade to starter for always-on.
+    plan: free
     envVars:
       - key: IMMUNENET_API_HOST
         value: "0.0.0.0"
@@ -67,7 +67,7 @@ services:
     dockerContext: .
     dockerCommand: node /app/apps/marketplace/src/server.ts
     healthCheckPath: /healthz
-    plan: starter
+    plan: free
     envVars:
       - key: IMMUNENET_MARKETPLACE_HOST
         value: "0.0.0.0"
