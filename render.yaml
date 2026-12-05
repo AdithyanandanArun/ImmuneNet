@@ -1,0 +1,88 @@
+# Render Blueprint for ImmuneNet. See docs/operations/CLOUD_DEPLOY.md.
+# Both web services build the same image from infra/render/Dockerfile.
+# Render prompts for every `sync: false` value when the Blueprint is created.
+
+databases:
+  - name: immunenet-db
+    databaseName: immunenet
+    user: immunenet
+    # Free databases expire after 30 days and are for trials only. Use starter
+    # or higher for production. Migration 001_initial.sql enables pgvector.
+    plan: free
+
+services:
+  - type: web
+    name: immunenet-api
+    runtime: docker
+    dockerfilePath: ./infra/render/Dockerfile
+    dockerContext: .
+    # Applies infra/db migrations via infra/db/migrate.mjs, then starts apps/api.
+    dockerCommand: /app/infra/render/start-api.sh
+    healthCheckPath: /healthz
+    # Use free for a trial. Free services sleep after inactivity.
+    plan: starter
+    envVars:
+      - key: IMMUNENET_API_HOST
+        value: "0.0.0.0"
+      - key: IMMUNENET_API_WRITES
+        value: "1"
+      - key: IMMUNENET_FIX_SYNC
+        value: "1"
+      - key: IMMUNENET_SELF_SERVE_AUTH
+        value: "1"
+      - key: IMMUNENET_SIE_PROXY
+        value: "1"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: immunenet-db
+          property: connectionString
+      - key: PGSSLMODE
+        value: require
+      # Ed25519 private key in raw PEM, \n-escaped PEM, or base64-encoded PEM.
+      - key: IMMUNENET_REGISTRY_SIGNING_KEY_PEM
+        sync: false
+      # Leave SIE_BASE_URL blank for SIE Serverless (uses https://api.superlinked.com).
+      # Or set SIE_BASE_URL to a dedicated SIE server origin.
+      - key: SIE_API_KEY
+        sync: false
+      - key: SIE_BASE_URL
+        sync: false
+      - key: SIE_EMBED_MODEL
+        value: sentence-transformers/all-MiniLM-L6-v2
+      - key: SIE_RERANK_MODEL
+        value: cross-encoder/ms-marco-MiniLM-L-6-v2
+      - key: SIE_EXTRACT_MODEL
+        value: urchade/gliner_multi-v2.1
+      # Optional. Enables GitHub OAuth sign-in. Callback URL:
+      # https://<marketplace-host>/auth/github/callback
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+
+  - type: web
+    name: immunenet-marketplace
+    runtime: docker
+    dockerfilePath: ./infra/render/Dockerfile
+    dockerContext: .
+    dockerCommand: node /app/apps/marketplace/src/server.ts
+    healthCheckPath: /healthz
+    plan: starter
+    envVars:
+      - key: IMMUNENET_MARKETPLACE_HOST
+        value: "0.0.0.0"
+      # Full origin of the API service, with scheme and no trailing slash.
+      # Example: https://immunenet-api.onrender.com
+      - key: IMMUNENET_API_URL
+        sync: false
+      # Public API origin shown in MCP quickstart and publish commands.
+      # Example: https://immunenet-api.onrender.com
+      - key: IMMUNENET_MARKETPLACE_API_PUBLIC_URL
+        sync: false
+      # Public origin of the marketplace (used for Secure cookies and GitHub OAuth callback).
+      # Example: https://immunenet-marketplace.onrender.com
+      - key: IMMUNENET_PUBLIC_URL
+        sync: false
+      # Optional. Must match GITHUB_CLIENT_ID on immunenet-api to show the GitHub sign-in button.
+      - key: GITHUB_CLIENT_ID
+        sync: false
