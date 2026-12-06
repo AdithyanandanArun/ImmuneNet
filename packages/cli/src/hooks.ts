@@ -353,6 +353,16 @@ async function readInput() {
 /** OpenCode plugin module: registers tool/session/error/file hooks and never throws. */
 export function openCodePluginScript(): string {
   return `${scriptHeader("opencode")}${RUNTIME}
+function appendNudge(holder, keys, message) {
+  if (!holder) return false;
+  for (const key of keys) {
+    if (typeof holder[key] === "string") {
+      holder[key] = holder[key] + "\\n\\n" + message;
+      return true;
+    }
+  }
+  return false;
+}
 const plugin = {
   id: "immunenet.fix-memory",
   async setup(ctx) {
@@ -362,8 +372,10 @@ const plugin = {
           try {
             const message = nudgeFor(event);
             if (!message) return;
-            if (event && typeof event.output === "string") event.output = event.output + "\\n\\n" + message;
-            else if (event && event.output && typeof event.output.output === "string") event.output.output = event.output.output + "\\n\\n" + message;
+            if (event && (event.status === "error" || event.error) && appendNudge(event.error, ["message"], message)) return;
+            if (appendNudge(event, ["output", "content", "text"], message)) return;
+            if (appendNudge(event && event.result, ["content", "output", "text"], message)) return;
+            if (appendNudge(event && event.output, ["output", "content", "text"], message)) return;
           } catch {}
         });
       }

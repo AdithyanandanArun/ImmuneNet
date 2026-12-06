@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   BUG_FIX_MESSAGE,
   classifyHookPayload,
@@ -181,10 +182,44 @@ test("generated OpenCode hook and plugin fire on failures, session errors, and p
     assert.equal((await initMcpOnboarding(directory, "opencode", { hooks: true })).exitCode, 0);
     const script = join(directory, ".immunenet/hooks/opencode-hook.mjs");
     assert.equal(existsSync(script), true);
-    const plugin = await readFile(join(directory, ".opencode/plugins/immunenet-hooks.js"), "utf8");
-    assert.match(plugin, new RegExp(HOOK_MARKER));
-    assert.match(plugin, /export default plugin/);
-    assert.match(plugin, /tool\.hook\("execute\.after"/);
+    const pluginText = await readFile(join(directory, ".opencode/plugins/immunenet-hooks.js"), "utf8");
+    assert.match(pluginText, new RegExp(HOOK_MARKER));
+    assert.match(pluginText, /export default plugin/);
+    assert.match(pluginText, /tool\.hook\("execute\.after"/);
+
+    await writeFile(join(directory, "package.json"), '{"type":"module"}\n');
+    const plugin = (await import(`${pathToFileURL(join(directory, ".opencode/plugins/immunenet-hooks.js")).href}?t=${Date.now()}`)).default;
+    const callbacks: Record<string, (event: any) => void> = {};
+    const ctx = {
+      tool: { hook: async (name: string, callback: (event: any) => void) => { callbacks[name] = callback; } },
+      session: { hook: async (name: string, callback: (event: any) => void) => { callbacks[`session:${name}`] = callback; } },
+      event: { subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) },
+    };
+    const cleanup = await plugin.setup(ctx);
+    assert.equal(typeof cleanup, "function");
+    assert.equal(typeof callbacks["execute.after"], "function");
+    assert.equal(typeof callbacks["session:prompt"], "function");
+
+    const completed = { tool: "bash", input: { command: "npm test" }, status: "completed", result: { content: "FAIL test/a.test.ts" } };
+    callbacks["execute.after"]!(completed);
+    assert.equal(completed.result.content, `FAIL test/a.test.ts\n\n${FAILURE_MESSAGE}`);
+
+    const benignCompleted = { tool: "bash", input: { command: "npm test" }, status: "completed", result: { content: "All tests passed (12)" } };
+    callbacks["execute.after"]!(benignCompleted);
+    assert.equal(benignCompleted.result.content, "All tests passed (12)");
+
+    const failed = { tool: "bash", input: { command: "npm run build" }, status: "error", error: { message: "error TS2322: bad type" } };
+    callbacks["execute.after"]!(failed);
+    assert.equal(failed.error.message, `error TS2322: bad type\n\n${FAILURE_MESSAGE}`);
+
+    const prompt = { prompt: { text: "the login test is failing" } };
+    callbacks["session:prompt"]!(prompt);
+    assert.match(prompt.prompt.text, /search_fixes/);
+
+    const benignPrompt = { prompt: { text: "add a dark theme" } };
+    callbacks["session:prompt"]!(benignPrompt);
+    assert.equal(benignPrompt.prompt.text, "add a dark theme");
+    cleanup();
 
     const failure = runScript(script, JSON.stringify({
       type: "tool.execute.after",
