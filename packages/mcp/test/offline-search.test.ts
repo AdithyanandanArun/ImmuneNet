@@ -201,3 +201,23 @@ test("search_fixes grounds local targetFiles and testCommand from repoPath on hi
     else process.env.IMMUNENET_FIX_DB = prevDb;
   }
 });
+
+test("search_fixes rejects a Python urllib3 fix for a JavaScript repo (cross-language false positive)", async () => {
+  const { searchOffline, closeOfflineSearch } = await import("../src/offline-search-tool.ts");
+  const prevDb = process.env.IMMUNENET_FIX_DB;
+  process.env.IMMUNENET_FIX_DB = join(indexDirectory, "cross-language.sqlite");
+  try {
+    const jsRepo = fileURLToPath(new URL("../../../fixtures/bench/lru-ttl-update/repo", import.meta.url));
+    const result = (await searchOffline({
+      symptom: "Bounded TTL-LRU cache updating existing key leaves stale recency and expiration deadline",
+      repoPath: jsRepo,
+    })).structuredContent as unknown as { status: string; action: string; candidates: Array<{ title: string }> };
+    assert.equal(result.status, "NO_MATCH", JSON.stringify(result.candidates));
+    assert.equal(result.action, "CONTINUE_WITHOUT_IMMUNENET");
+    assert.deepEqual(result.candidates, []);
+  } finally {
+    closeOfflineSearch();
+    if (prevDb === undefined) delete process.env.IMMUNENET_FIX_DB;
+    else process.env.IMMUNENET_FIX_DB = prevDb;
+  }
+});

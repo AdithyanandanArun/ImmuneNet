@@ -65,9 +65,20 @@ function offlineLanguages(text: string) {
   if ([".py", "python", "pytest", "django", "flask", "pip", "asyncio", "urllib3", "sqlalchemy"].some(term => lower.includes(term))) found.add("python");
   if ([".go", "golang", "goroutine", "go.mod", "go http", "go server", "go middleware"].some(term => lower.includes(term))) found.add("go");
   if ([".rs", "rust", "cargo", "tokio"].some(term => lower.includes(term))) found.add("rust");
-  if ([".java", "java", "maven", "gradle", "spring", "kotlin"].some(term => lower.includes(term))) found.add("java");
-  if ([".ts", ".js", "node", "npm", "typescript", "javascript", "react", "jest", "vitest"].some(term => lower.includes(term))) found.add("js");
+  if (/\bjava(?!script)|\.java\b|maven|gradle|spring|kotlin/.test(lower)) found.add("java");
+  if ([".ts", ".js", ".mjs", ".cjs", "node", "npm", "typescript", "javascript", "react", "jest", "vitest"].some(term => lower.includes(term))) found.add("js");
   return found;
+}
+// Every free-text field a saved fix carries can name its language (e.g. "src/urllib3/_collections.py" lives in resolution).
+function fixLanguages(fix: SavedFix) {
+  return offlineLanguages([fix.title, fix.symptom, fix.context, fix.rootCause ?? "", fix.resolution, fix.verification.check].join(" "));
+}
+function normalizeRequestLanguage(language: string | undefined) {
+  return language ? (/^(?:js|javascript|ts|typescript)$/i.test(language) ? "js" : language.toLowerCase()) : undefined;
+}
+// A candidate that names languages, none of which is the request's language, belongs to another ecosystem.
+function languageConflict(candidateLanguages: ReadonlySet<string>, requestLanguage: string | undefined) {
+  return Boolean(requestLanguage && candidateLanguages.size && !candidateLanguages.has(requestLanguage));
 }
 function offlineFamilies(text: string): Set<string> {
   const lower = text.toLowerCase();
@@ -106,7 +117,7 @@ function createOfflineRelevanceIndex(candidates: readonly SavedFix[]): OfflineRe
   const docs = candidates.map(fix => {
     const text = [fix.title, fix.symptom, fix.context.slice(0, 120), fix.rootCause?.slice(0, 120) ?? ""].join(" ");
     const identity = [fix.title, fix.symptom, fix.context.slice(0, 240)].join(" ");
-    return { tokens: offlineTokens(text), titleTokens: offlineTokens(fix.title), technologies: offlineTechnologies(identity), languages: offlineLanguages(identity), families: offlineFamilies(text) };
+    return { tokens: offlineTokens(text), titleTokens: offlineTokens(fix.title), technologies: offlineTechnologies(identity), languages: fixLanguages(fix), families: offlineFamilies(text) };
   });
   const df = new Map<string, number>();
   docs.forEach(doc => doc.tokens.forEach(token => df.set(token, (df.get(token) ?? 0) + 1)));
@@ -115,7 +126,7 @@ function createOfflineRelevanceIndex(candidates: readonly SavedFix[]): OfflineRe
 function offlineExactPhraseHits(request: string, candidates: readonly SavedFix[], lexicalIds: readonly string[], language?: string) {
   const terms = (request.match(/[a-z0-9]+/gi) ?? []).map(term => term.toLowerCase()).filter(term => term.length >= 4 && !OFFLINE_MATCH_STOP.has(term));
   if (terms.length < 2) return [];
-  const normalizedLanguage = language ? (/^(?:js|javascript|ts|typescript)$/i.test(language) ? "js" : language.toLowerCase()) : undefined;
+  const normalizedLanguage = normalizeRequestLanguage(language);
   const ranked = candidates.flatMap(fix => {
     const title = fix.title.toLowerCase();
     const text = `${title} ${fix.symptom.toLowerCase()}`;
@@ -128,8 +139,7 @@ function offlineExactPhraseHits(request: string, candidates: readonly SavedFix[]
     const titleOverlap = terms.filter(term => title.includes(term)).length;
     const symptomOverlap = terms.filter(term => fix.symptom.toLowerCase().includes(term)).length;
     if (!adjacent || overlap < 3 || (titleOverlap < 2 && symptomOverlap < 4)) return [];
-    const languages = offlineLanguages(`${fix.title} ${fix.symptom}`);
-    if (normalizedLanguage && languages.size && !languages.has(normalizedLanguage)) return [];
+    if (languageConflict(fixLanguages(fix), normalizedLanguage)) return [];
     const lexicalRank = lexicalIds.indexOf(fix.id);
     return [{ id: fix.id, title: fix.title, score: 20 + titleOverlap + symptomOverlap * 0.2 + (lexicalRank >= 0 ? 2 / (lexicalRank + 1) : 0) }];
   });
@@ -143,7 +153,7 @@ function analyzeOfflineRequest(request: string, candidates: readonly SavedFix[],
   const requestTech = offlineTechnologies(request);
   const requestFamilies = offlineFamilies(request);
   const featureRequest = /^\s*(?:add|create|implement|build|enable|compress)\b/i.test(request) && !/\b(?:bug|error|fail(?:s|ed|ure)?|crash(?:es|ed)?|wrong|incorrect|does not|doesn't|cannot|can't|unable|rejects?|throws?|hangs?|leaks?|skips?|misses?|breaks?|regression|unexpected|not await|not work)\b/i.test(request);
-  const requestLanguage = language ? (/^(?:js|javascript|ts|typescript)$/i.test(language) ? "js" : language.toLowerCase()) : [...offlineLanguages(request)][0];
+  const requestLanguage = normalizeRequestLanguage(language);
   const idf = (token: string) => Math.log((candidates.length + 2) / ((df.get(token) ?? 0) + 1));
   const scored: Array<{ id: string; title: string; score: number }> = [];
   for (const [index, fix] of candidates.entries()) {
@@ -152,7 +162,7 @@ function analyzeOfflineRequest(request: string, candidates: readonly SavedFix[],
     const concrete = sharedTech.some(tech => tech !== "react");
     const requestConcrete = [...requestTech].filter(tech => tech !== "react");
     const candidateConcrete = [...doc.technologies].filter(tech => tech !== "react");
-    if (requestLanguage && doc.languages.size && !doc.languages.has(requestLanguage) && !sharedTech.length) continue;
+    if (languageConflict(doc.languages, requestLanguage) && !sharedTech.length) continue;
     if (featureRequest) continue;
     if (requestConcrete.length && candidateConcrete.length && !sharedTech.length) continue;
     const families = [...doc.families].filter(family => requestFamilies.has(family));
@@ -187,7 +197,12 @@ export async function searchSavedFixesOffline(query: { symptom: string; context?
   const started = performance.now();
   const queryText = [query.symptom, query.context, query.rootCause, query.rawError].filter(Boolean).join(" ");
   const indexKey = `${savedFixes.length}:${savedFixes[0]?.id ?? ""}:${savedFixes.at(-1)?.id ?? ""}`;
-  const exactPhraseHits = cachedOfflineIndex?.key === indexKey ? [] : offlineExactPhraseHits(query.symptom, savedFixes, lexicalIds, query.env?.language);
+  // The request language (explicit env, else inferred from the text) gates both exact-phrase and analyzed hits.
+  const requestLanguages = new Set([...offlineLanguages(queryText), ...(query.env?.language ? [query.env.language] : [])].map(language => /^(?:typescript|javascript|ts|js)$/i.test(language) ? "js" : language.toLowerCase()));
+  if (/\bgo\b/i.test(queryText)) requestLanguages.add("go");
+  const requestLanguage = normalizeRequestLanguage(query.env?.language) ?? (requestLanguages.size === 1 ? [...requestLanguages][0] : undefined);
+  // Exact-phrase hits run on every call (not only on a cold index) so results never depend on call order.
+  const exactPhraseHits = offlineExactPhraseHits(query.symptom, savedFixes, lexicalIds, requestLanguage);
   let accepted = exactPhraseHits.length ? exactPhraseHits : undefined;
   let index = cachedOfflineIndex?.key === indexKey ? cachedOfflineIndex.index : undefined;
   if (!index && !accepted?.length) {
@@ -199,11 +214,9 @@ export async function searchSavedFixesOffline(query: { symptom: string; context?
   }
   const activeIndex = index;
   const lexical = new Set(lexicalIds);
-  const requestLanguages = new Set([...offlineLanguages(queryText), ...(query.env?.language ? [query.env.language] : [])].map(language => /^(?:typescript|javascript|ts|js)$/i.test(language) ? "js" : language.toLowerCase()));
   const negativeBudget = /\bnegative\b.{0,60}\b(?:timeout|deadline)\b/i.test(queryText);
-  if (/\bgo\b/i.test(queryText)) requestLanguages.add("go");
   const compatible = compatibleFixMechanism(query);
-  accepted ??= analyzeOfflineRequest(queryText, activeIndex!.candidates, query.env?.language ?? [...requestLanguages][0], activeIndex!.relevance);
+  accepted ??= analyzeOfflineRequest(queryText, activeIndex!.candidates, requestLanguage, activeIndex!.relevance);
   if (!accepted.length && negativeBudget) {
     const queryTokens = [...offlineTokens(queryText)].filter(token => token.length > 2 && !OFFLINE_STOP.has(token));
     const weight = (token: string) => Math.log(1 + savedFixes.length / (1 + (activeIndex!.relevance.df.get(token) ?? 0)));
@@ -214,7 +227,7 @@ export async function searchSavedFixesOffline(query: { symptom: string; context?
       const sharedWeight = overlap.reduce((sum, token) => sum + weight(token), 0);
       const fixWeight = [...doc].filter(token => token.length > 2 && !OFFLINE_STOP.has(token)).reduce((sum, token) => sum + weight(token), 0) || 1;
       return { fix, overlap, queryCoverage: sharedWeight / total, fixCoverage: sharedWeight / fixWeight };
-    }).filter(item => item.overlap.length >= 2 && item.overlap.some(token => token.length >= 5 || /[_\d]/.test(token)) && item.queryCoverage >= 0.38 && item.fixCoverage >= 0.06 && compatible(item.fix))
+    }).filter(item => item.overlap.length >= 2 && item.overlap.some(token => token.length >= 5 || /[_\d]/.test(token)) && item.queryCoverage >= 0.38 && item.fixCoverage >= 0.06 && compatible(item.fix) && !languageConflict(fixLanguages(item.fix), requestLanguage))
       .sort((a, b) => b.queryCoverage + b.fixCoverage * 0.2 - (a.queryCoverage + a.fixCoverage * 0.2));
     if (fallback[0]) accepted = fallback.slice(0, 3).map(({ fix }, rank) => ({ id: fix.id, title: fix.title, family: "general", constraint: fix.resolution, checkHint: fix.verification.check, score: 12 - rank }));
   }

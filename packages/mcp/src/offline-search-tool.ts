@@ -3,10 +3,23 @@ import { channel } from "node:diagnostics_channel";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { DetectedEnvironment } from "./fix-context.ts";
+import { detectRepoEnvironment } from "./fix-context.ts";
 import { searchSavedFixesOffline } from "./fix-search.ts";
 import { openFixStore } from "./fix-store.ts";
 import { locateRepoContext } from "./repo-locator.ts";
 import { listRepairTemplates } from "./repair-templates.ts";
+
+// Cheap marker-file probe (a few small reads) so offline search can reject fixes from another ecosystem.
+const LANGUAGE_MARKERS: Array<[string, string]> = [["setup.py", "python"], ["requirements.txt", "python"], ["pom.xml", "java"], ["build.gradle", "java"], ["build.gradle.kts", "java"]];
+function detectQueryEnvironment(repoPath: string | undefined): DetectedEnvironment | undefined {
+  if (!repoPath) return undefined;
+  const root = resolve(repoPath);
+  const detected = detectRepoEnvironment(root);
+  if (detected?.language) return detected;
+  const language = LANGUAGE_MARKERS.find(([file]) => existsSync(join(root, file)))?.[1];
+  return language ? { language, frameworks: [], dependencies: {} } : undefined;
+}
 
 let store: ReturnType<typeof openFixStore> | undefined;
 const perfChannel = channel("immunenet.search_fixes");
@@ -35,7 +48,8 @@ export async function searchOffline(query: { symptom?: string; rawError?: string
     const fixes = active.list();
     const lexicalIds = active.lexical([symptom, query.context, query.rootCause].filter(Boolean).join(" "));
     const dbMs = performance.now() - dbStarted;
-    const matches = await searchSavedFixesOffline({ symptom, context: query.context, rootCause: query.rootCause }, fixes, lexicalIds);
+    const env = detectQueryEnvironment(query.repoPath);
+    const matches = await searchSavedFixesOffline({ symptom, context: query.context, rootCause: query.rootCause, ...(env ? { env } : {}) }, fixes, lexicalIds);
     const selected = matches.action === "APPLY_AND_VERIFY" ? matches.candidates.slice(0, 1) : matches.candidates;
     const candidates: Array<Record<string, unknown>> = selected.map(candidate => ({
       id: candidate.id, title: candidate.title, symptom: candidate.symptom,
