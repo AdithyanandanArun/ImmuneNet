@@ -38,6 +38,8 @@ if (args.length === 1 && args[0] === "--version") {
   await runFastCommand(() => import("./immunity.ts"), "runPreflightCommand");
 } else if (args[0] === "immunity") {
   await runFastCommand(() => import("./immunity.ts"), "runImmunityCommand");
+} else if (args[0] === "mcp") {
+  await runFastCommand(() => import("@immunenet/mcp/server"), "startMcpServer");
 } else if (args[0] === "discover") {
   await runFastCommand(() => import("./discover.ts"), "runDiscoverCommand");
 } else if (args[0] === "library") {

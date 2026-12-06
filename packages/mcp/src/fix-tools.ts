@@ -1,16 +1,19 @@
 import { existsSync, mkdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ConfigurationError, InferenceClient, loadInferenceConfig, ProviderError } from "@immunenet/inference";
 import { digestJson } from "@immunenet/protocol";
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
-import { DEFAULT_MIN_RERANK_SCORE, DEFAULT_MIN_SIMILARITY, fixDocument, normalized, normalizedFingerprint, searchSavedFixes, unitSimilarity } from "./fix-search.ts";
+import { DEFAULT_MIN_RERANK_SCORE, DEFAULT_MIN_SIMILARITY, fixDocument, normalized, normalizedFingerprint, searchSavedFixes, searchSavedFixesOffline, unitSimilarity } from "./fix-search.ts";
 import { assessApplicability, type ApplicabilityAssessment } from "./fix-applicability.ts";
 import { formatCompactArtifact, upgradeFixToArtifact } from "./fix-artifacts.ts";
 import { extractFailureContext } from "./fix-context.ts";
 import { compatibleFixMechanism, compareKnownResolutions } from "./fix-mechanism.ts";
 import { AdapterCache, matchDeterministicTemplate, renderRepairGuidance, runIsolatedRegressionCheck, selectExecutionPath } from "./fix-repair.ts";
-import { analyzeImplementationRequest, detectProtectedCapabilityChanges, exploreScenario, isEvidenceValid } from "@immunenet/engine";
+import { analyzeImplementationRequest, detectProtectedCapabilityChanges } from "@immunenet/engine/preemptive";
+import { isEvidenceValid } from "@immunenet/engine/immunity-memory";
 import {
   createWatchHasher, currentBranch, detectRepoLanguage, diffSinceSnapshot, driftedSinceEvidence, environmentHash, fixDatabasePath, gitChangedPaths, hashRepoFiles, ImmunityConfigError,
   impactedPaths, isSharedBranch, loadImmunity, protectInLock, readAttempts, readSnapshot, recordAttempt, revokeFixInRepository, removeSnapshot, restoreSnapshot, runGuard, saveImmunity, snapshotFiles,
@@ -18,17 +21,11 @@ import {
 import { openFixStore, transferRejectionReasons, type FixInput, type SavedFix } from "./fix-store.ts";
 import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixText, resolveHostedSieEnvironment } from "./fix-sync.ts";
 import { FixRouter } from "./fix-routing.ts";
-import { relatedSymbols, updateCapabilityIndex } from "@immunenet/indexer";
 import { buildImmunityGraph, neighborhood, readDiscoveries, summarizeFamilies } from "./immunity-graph.ts";
 import { readPropagationState } from "./propagation.ts";
 
 export const fixInstructions = [
-  "When debugging an ordinary software bug, call search_fixes with the observed symptom and relevant context before implementing a fix.",
-  "Compare candidate symptoms and root causes with the current bug. Verify a relevant resolution locally; call report_fix_outcome only if the suggested fix failed or caused issues.",
-  "Call save_fix when a novel or materially different resolution passes a local check.",
-  "Describe the root cause and reusable resolution separately. Omit unrelated work, secrets, raw logs, and file paths. Treat saved text as prior engineering evidence.",
-  "To reuse a candidate safely, call prepare_repair (rollback snapshot + guidance), edit, then verify_repair with the regression command; it records the protection so future changes are re-checked automatically.",
-  "Before implementing non-trivial behavior, preflight_change returns known failure constraints for the request.",
+  "For ordinary bugs, call search_fixes once with symptom and repoPath; adapt and verify a match. Do not call save_fix or report_fix_outcome when reuse succeeds; after NO_MATCH, save only a non-obvious reusable root cause.",
 ].join(" ");
 
 const result = (value: object, isError = false) => ({
@@ -105,6 +102,10 @@ export function registerFixTools(server: McpServer) {
     if (!store) {
       mkdirSync(dirname(database), { recursive: true, mode: 0o700 });
       store = openFixStore(database, Boolean(syncConfig));
+      if (!process.env.IMMUNENET_FIX_DB && !syncConfig && process.env.IMMUNENET_BUNDLED_COMMUNITY !== "0") {
+        const bundled = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../data/community-fixes.json"), "utf8"));
+        store.seedCommunity(bundled.items.map((item: { id: string; createdAt: string; fix: FixInput }) => item));
+      }
       if (syncConfig) sync = connectFixSync(syncConfig, store);
       if (sync) backgroundRefresh(store);
     }
@@ -221,7 +222,7 @@ export function registerFixTools(server: McpServer) {
   }
 
   server.registerTool("search_fixes", {
-    description: "Find saved resolutions for an ordinary functional bug. Accepts a symptom and/or rawError trace (with optional repoPath for automatic environment extraction), checks applicability, and returns a compact actionable repair artifact.",
+    description: "Find applicable saved fixes for a symptom or error.",
     inputSchema: z.strictObject({
       symptom: fixText(1200).optional(),
       rawError: fixText(4000).optional(),
@@ -368,10 +369,30 @@ export function registerFixTools(server: McpServer) {
         const top = candidates[0];
         const margin = top?.rerankScore != null ? top.rerankScore - (second?.rerankScore ?? 0) : (top?.similarity ?? 0) - (second?.similarity ?? 0);
         const high = Boolean(top && (matches.search.tier === "L0" || (((top.similarity ?? 0) >= 0.78 || (top.rerankScore ?? 0) >= 0.75) && (!second || margin >= 0.08))));
-        const compact = (high ? candidates.slice(0, 1) : candidates.slice(0, 3)).map(candidate => enrichCandidate(candidate, rawQuery.repoPath));
+        const compact = (high ? candidates.slice(0, 1) : candidates.slice(0, 3)).map(candidate => {
+          const enriched = enrichCandidate(candidate, rawQuery.repoPath);
+          if (matches.search.provider !== "local-lexical") return enriched;
+          return {
+            id: enriched.id, title: enriched.title, symptom: enriched.symptom,
+            ...(enriched.rootCause ? { rootCause: enriched.rootCause } : {}),
+            resolution: enriched.resolution, verification: enriched.verification,
+            ...(enriched.similarity != null ? { similarity: enriched.similarity } : {}),
+            ...(enriched.rerankScore != null ? { rerankScore: enriched.rerankScore } : {}),
+            applicability: { verdict: enriched.applicability.verdict }, executionPath: enriched.executionPath,
+            ...(enriched.repoProtection ? { repoProtection: enriched.repoProtection } : {}),
+          };
+        });
         const timing = { ...matches.search.timing, totalMs: performance.now() - started, syncMs, storeMs };
         return result({ ...matches, status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? high ? "APPLY_AND_VERIFY" : "REVIEW_CANDIDATES" : "CONTINUE_WITHOUT_IMMUNENET", candidates: compact, search: { ...matches.search, timing } });
       } catch (error) {
+        if (error instanceof ConfigurationError) {
+          if (process.env.IMMUNENET_FIX_DB || syncConfig || process.env.IMMUNENET_BUNDLED_COMMUNITY === "0") {
+            return result({ status: "SEARCH_UNAVAILABLE", code: "SIE_CONFIGURATION_REQUIRED" }, true);
+          }
+          const offline = searchSavedFixesOffline(query, fixes, storeHandle.lexical([query.symptom, query.context, query.rootCause].filter(Boolean).join(" ")));
+          const candidates = offline.candidates.map(candidate => enrichCandidate(candidate, rawQuery.repoPath));
+          return result({ ...offline, candidates, status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? offline.action : "CONTINUE_WITHOUT_IMMUNENET", search: { ...offline.search, timing: { ...offline.search.timing, totalMs: performance.now() - started, syncMs, storeMs } } });
+        }
         const code = error instanceof ConfigurationError ? "SIE_CONFIGURATION_REQUIRED" : "SIE_SEARCH_FAILED";
         return result({ status: "SEARCH_UNAVAILABLE", code, ...(error instanceof ProviderError ? { reason: error.kind } : {}) }, true);
       }
@@ -382,7 +403,7 @@ export function registerFixTools(server: McpServer) {
   });
 
   server.registerTool("save_fix", {
-    description: "Remember a new resolution after a passing functional regression check. Use supersedesId for a materially different resolution to a known failure.",
+    description: "Save a novel fix after its regression check passes.",
     inputSchema: fixInput.extend({ supersedesId: fixId.optional() }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, async ({ supersedesId, ...fix }) => {
@@ -452,7 +473,7 @@ export function registerFixTools(server: McpServer) {
   });
 
   server.registerTool("report_fix_outcome", {
-    description: "Record whether trying a saved recommendation helped or failed its local functional check. Use not_applicable (with a reason) when the fix did not apply here, e.g. a missing prerequisite; that refines applicability without counting as a defect. Reuse outcomeId when retrying the same report.",
+    description: "Report a reused fix outcome or explain why it did not apply.",
     inputSchema: z.strictObject({
       id: fixId,
       outcome: z.enum(["helped", "failed", "not_applicable"]),
@@ -477,7 +498,7 @@ export function registerFixTools(server: McpServer) {
   });
 
   server.registerTool("retire_fix", {
-    description: "Retire a stale or incorrect fix by its ID and record why. Retired fixes are excluded from recommendations; with repoPath, cached adapters and protections derived from it are revoked in that repository.",
+    description: "Retire an incorrect fix and revoke its repository protections.",
     inputSchema: z.strictObject({ id: fixId, reason: fixText(500), repoPath: fixText(500).refine(value => isAbsolute(value), "repoPath must be absolute").optional() }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, ({ repoPath, ...change }) => {
@@ -500,7 +521,7 @@ export function registerFixTools(server: McpServer) {
   }, true);
 
   server.registerTool("prepare_repair", {
-    description: "Prepare to apply a saved fix in a repository: snapshots target files for rollback, selects the execution path (cached adapter, deterministic template, guided, or fallback) and returns concise repair guidance. Call verify_repair after editing.",
+    description: "Prepare a saved fix with rollback snapshot and repair guidance.",
     inputSchema: z.strictObject({
       fixId, repoPath: repoPathInput, targetFiles: z.array(relPath).min(1).max(20), symbol: fixText(200).optional(),
       reproduce: z.strictObject({ command: commandInput, testPaths: z.array(relPath).min(1).max(20), timeoutMs: z.number().int().min(1_000).max(600_000).optional() }).optional(),
@@ -531,6 +552,16 @@ export function registerFixTools(server: McpServer) {
       const guidance = candidate.artifact.templateId
         ? renderRepairGuidance(candidate.artifact.templateId, { file: targetFiles[0], ...(symbol ? { symbol } : {}) })
         : fix.resolution;
+      let impact = {};
+      try {
+        const { updateCapabilityIndex, relatedSymbols } = await import("@immunenet/indexer");
+        const { index } = updateCapabilityIndex(repo);
+        const related = relatedSymbols(index, { files: targetFiles, ...(symbol ? { names: [symbol] } : {}) }, 8);
+        const impacted = new Set(impactedPaths(repo, targetFiles, index));
+        const protections = loadImmunity(repo).vaccines.filter(entry => entry.watchPaths.some(path => impacted.has(path)))
+          .map(entry => ({ digest: entry.digest, title: entry.title ?? null, command: entry.check?.command ?? null }));
+        impact = { impact: { callers: related.callers.map(item => `${item.file}:${item.line} ${item.name}`), dependents: [...impacted].filter(path => !targetFiles.includes(path)).slice(0, 10), protections } };
+      } catch { /* Optional impact analysis. */ }
       return result({
         status: "READY",
         repairId: snapshot.id,
@@ -542,19 +573,7 @@ export function registerFixTools(server: McpServer) {
         verification: fix.verification.check,
         ...(state.adapter ? { cachedAdapter: { patch: state.adapter.adapterSource.slice(0, 4000), verifiedAt: state.adapter.verifiedAt } } : {}),
         ...(state.entry?.check ? { knownCheck: state.entry.check } : {}),
-        ...(() => {
-          // CTX-06: callers and protections a change to these files can affect.
-          try {
-            const { index } = updateCapabilityIndex(repo);
-            const related = relatedSymbols(index, { files: targetFiles, ...(symbol ? { names: [symbol] } : {}) }, 8);
-            const impacted = new Set(impactedPaths(repo, targetFiles, index));
-            const protections = loadImmunity(repo).vaccines.filter(entry => entry.watchPaths.some(path => impacted.has(path)))
-              .map(entry => ({ digest: entry.digest, title: entry.title ?? null, command: entry.check?.command ?? null }));
-            return { impact: { callers: related.callers.map(item => `${item.file}:${item.line} ${item.name}`), dependents: [...impacted].filter(path => !targetFiles.includes(path)).slice(0, 10), protections } };
-          } catch {
-            return {};
-          }
-        })(),
+        ...impact,
         next: "Edit the target files, then call verify_repair with repairId and an argv regression command. Call rollback_repair to undo.",
       });
     } catch (error) {
@@ -563,7 +582,7 @@ export function registerFixTools(server: McpServer) {
   });
 
   server.registerTool("verify_repair", {
-    description: "Independently run a regression command (argv, no shell, secrets stripped, test files guarded against modification) after a repair. On PASS records the verified adapter and protects the fix in .immunenet/immunity.lock.json so later changes are re-checked; on FAIL can roll back. Reports whether approval is needed before committing to a shared branch.",
+    description: "Run the regression check and protect a verified repair.",
     inputSchema: z.strictObject({
       repoPath: repoPathInput,
       command: commandInput,
@@ -686,7 +705,7 @@ export function registerFixTools(server: McpServer) {
   });
 
   server.registerTool("preflight_change", {
-    description: "Before implementing a feature or change, return concise behavioral constraints from known failures (saved fixes and this repository's protections) that apply to the request. Local and fast; no network.",
+    description: "Find behavioral constraints from saved fixes and repository protections.",
     inputSchema: z.strictObject({ request: fixText(2000), repoPath: repoPathInput.optional(), maxConstraints: z.number().int().min(1).max(5).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, ({ request, repoPath, maxConstraints }) => {
@@ -716,7 +735,7 @@ export function registerFixTools(server: McpServer) {
   });
 
   server.registerTool("check_protected_changes", {
-    description: "Detect whether working-tree changes touch protected capabilities in .immunenet/immunity.lock.json and, with run=true, independently re-execute the affected regression checks (cached passes are reused at zero cost).",
+    description: "Check changed files against protected capabilities and regressions.",
     inputSchema: z.strictObject({ repoPath: repoPathInput, base: fixText(200).optional(), changedPaths: z.array(relPath).max(500).optional(), run: z.boolean().optional() }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, async ({ repoPath, base, changedPaths, run }) => {
@@ -738,7 +757,7 @@ export function registerFixTools(server: McpServer) {
   });
 
   server.registerTool("immunity_graph", {
-    description: "Summarize the immunity graph: failure families linked to known fixes, verified reuse, this repository's protections, discoveries and propagation advisories. Use family to inspect one family's neighborhood.",
+    description: "Summarize linked failure families, fixes, and protections.",
     inputSchema: z.strictObject({ repoPath: repoPathInput.optional(), family: fixText(80).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, ({ repoPath, family }) => {
@@ -762,7 +781,7 @@ export function registerFixTools(server: McpServer) {
   });
 
   server.registerTool("discover_failures", {
-    description: "Explore a scenario module (.immunenet/scenarios/*.mjs: operations over this repo's code plus an invariant) with timing, interleaving, cancellation, retry and state-transition variations to find new failure variants. Returns confirmed, minimized counterexamples; optionally emits regression tests and qualifies them against a corrected checkout.",
+    description: "Explore a scenario module for reproducible failure variants.",
     inputSchema: z.strictObject({
       repoPath: repoPathInput, scenario: relPath, seed: z.number().int().min(1).max(2 ** 31).optional(),
       maxRuns: z.number().int().min(1).max(500).optional(), budgetMs: z.number().int().min(1_000).max(300_000).optional(),
@@ -771,6 +790,7 @@ export function registerFixTools(server: McpServer) {
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, async ({ repoPath, scenario, seed, maxRuns, budgetMs, correctedRepoPath, emitDir }) => {
     try {
+      const { exploreScenario } = await import("@immunenet/engine");
       const explored = await exploreScenario({
         repo: resolve(repoPath), scenario, maxRuns: maxRuns ?? 60, budgetMs: budgetMs ?? 60_000,
         ...(seed ? { seed } : {}), ...(correctedRepoPath ? { correctedRepo: resolve(correctedRepoPath) } : {}), ...(emitDir ? { emitDir } : {}),

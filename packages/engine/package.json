@@ -5,7 +5,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./match": "./src/match/index.ts"
+    "./match": "./src/match/index.ts",
+    "./immunity-memory": "./src/immunity-memory.ts",
+    "./lock-signing": "./src/lock-signing.ts",
+    "./preemptive": "./src/preemptive.ts",
+    "./check": "./src/check.ts",
+    "./match/corpus": "./src/match/corpus.ts"
   },
   "dependencies": {
     "@immunenet/indexer": "0.1.0",

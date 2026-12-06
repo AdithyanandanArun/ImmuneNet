@@ -98,6 +98,7 @@ export function openFixStore(path: string, sync = false) {
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         cursor TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS fix_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       INSERT INTO fixes_fts(rowid, title, symptom, root_cause, context)
         SELECT rowid, json_extract(content, '$.title'), json_extract(content, '$.symptom'),
           json_extract(content, '$.rootCause'), json_extract(content, '$.context')
@@ -218,6 +219,20 @@ export function openFixStore(path: string, sync = false) {
   }
 
   return {
+    seedCommunity(fixes: readonly { id: string; createdAt: string; fix: FixInput }[]) {
+      return transaction(() => {
+        if (db.prepare("SELECT 1 FROM fix_meta WHERE key = 'community-seeded'").get()) return 0;
+        let added = 0;
+        for (const item of fixes) {
+          const row = insert.run(item.id, item.createdAt, JSON.stringify(item.fix));
+          if (!row.changes) continue;
+          index.run(row.lastInsertRowid, item.fix.title, item.fix.symptom, item.fix.rootCause ?? null, item.fix.context);
+          added++;
+        }
+        db.prepare("INSERT INTO fix_meta(key, value) VALUES ('community-seeded', '1')").run();
+        return added;
+      });
+    },
     save,
     get(id: string) {
       const row = selectOne.get(id);

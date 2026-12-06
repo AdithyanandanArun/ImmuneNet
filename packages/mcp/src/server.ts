@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { checkRepository, planProtection } from "@immunenet/engine";
 import { digestJson, parseManifest } from "@immunenet/protocol";
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
@@ -26,13 +25,16 @@ export async function startMcpServer(): Promise<void> {
   });
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
-  server.registerTool("discover_vaccines", {
+  if (paths.length > 0 || Boolean(lockFile) || process.env.IMMUNENET_MCP_ALL_TOOLS === "1") server.registerTool("discover_vaccines", {
     description: "Rank locally configured regression vaccines for an ordinary software behavior.",
     inputSchema: z.object({ task: z.string().trim().min(1).max(2048) }),
     annotations: readOnly,
-  }, async ({ task }) => result(await planProtection(task, manifests)));
+  }, async ({ task }) => {
+    const { planProtection } = await import("@immunenet/engine/match/corpus");
+    return result(await planProtection(task, manifests));
+  });
 
-  server.registerTool("inspect_vaccine", {
+  if (paths.length > 0 || Boolean(lockFile) || process.env.IMMUNENET_MCP_ALL_TOOLS === "1") server.registerTool("inspect_vaccine", {
     description: "Read the contract, prerequisites, controls, and provenance for a configured manifest digest.",
     inputSchema: z.object({ digest: z.string().regex(/^sha256:[a-f0-9]{64}$/) }),
     annotations: readOnly,
@@ -41,9 +43,9 @@ export async function startMcpServer(): Promise<void> {
     return manifest ? result({ digest, manifest }) : result({ code: "UNKNOWN_VACCINE" }, true);
   });
 
-  let latest: Awaited<ReturnType<typeof checkRepository>> | undefined;
+  let latest: Record<string, unknown> | undefined;
   let running = false;
-  server.registerTool("run_approved_checks", {
+  if (paths.length > 0 || Boolean(lockFile) || process.env.IMMUNENET_MCP_ALL_TOOLS === "1") server.registerTool("run_approved_checks", {
     description: "Run the operator's preconfigured lock and exact Git revision in local isolated containers.",
     inputSchema: z.object({}).strict(),
     annotations: { destructiveHint: false },
@@ -54,6 +56,7 @@ export async function startMcpServer(): Promise<void> {
     if (running) return result({ code: "CHECK_IN_PROGRESS" }, true);
     running = true;
     try {
+      const { checkRepository } = await import("@immunenet/engine/check");
       latest = await checkRepository({
         repoPath, revision, lock: JSON.parse(await readFile(lockFile, "utf8")), lockDirectory: dirname(lockFile),
       });
@@ -65,7 +68,7 @@ export async function startMcpServer(): Promise<void> {
     }
   });
 
-  server.registerTool("read_check_evidence", {
+  if (paths.length > 0 || Boolean(lockFile) || process.env.IMMUNENET_MCP_ALL_TOOLS === "1") server.registerTool("read_check_evidence", {
     description: "Read the latest redacted check outcome and output digest in this session.",
     inputSchema: z.object({}).strict(),
     annotations: readOnly,

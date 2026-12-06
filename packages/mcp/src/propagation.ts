@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { detectFamilies, detectLanguages, detectTechnologies } from "@immunenet/engine";
+import { detectFamilies, detectLanguages, detectTechnologies } from "@immunenet/engine/preemptive";
 import { buildFailureFingerprint } from "./fix-applicability.ts";
 import type { SavedFix } from "./fix-store.ts";
 import { detectRepoLanguage } from "./repo-immunity.ts";

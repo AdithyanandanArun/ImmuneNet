@@ -1,4 +1,3 @@
-import { reciprocalRankFusion } from "@immunenet/engine";
 import type { InferenceClient } from "@immunenet/inference";
 import { assessApplicability, type ApplicabilityAssessment } from "./fix-applicability.ts";
 import type { DetectedEnvironment } from "./fix-context.ts";
@@ -7,8 +6,53 @@ import type { FixInput, SavedFix } from "./fix-store.ts";
 
 export const DEFAULT_MIN_SIMILARITY = 0.50;
 export const DEFAULT_MIN_RERANK_SCORE = 0.50;
+function reciprocalRankFusion(lists: readonly (readonly string[])[], k = 60) {
+  const scores = new Map<string, number>();
+  for (const list of lists) [...new Set(list)].forEach((id, rank) => scores.set(id, (scores.get(id) ?? 0) + 1 / (k + rank + 1)));
+  return scores;
+}
 export type SearchableFix = SavedFix;
 export type FixSearchInference = Pick<InferenceClient, "embed"> & Partial<Pick<InferenceClient, "rerank">>;
+
+const OFFLINE_STOP = new Set("error timeout cache option header request async parse bug fix issue application handler function value code behavior".split(" "));
+type OfflineIndex = { documents: Array<Set<string>>; frequency: Map<string, number>; byId: Map<string, { fix: SavedFix; index: number }> };
+let cachedOfflineIndex: { key: string; index: OfflineIndex } | undefined;
+export function searchSavedFixesOffline(query: { symptom: string; context?: string; rootCause?: string; rawError?: string; env?: DetectedEnvironment }, savedFixes: readonly SavedFix[], lexicalIds: readonly string[] = []) {
+  const started = performance.now();
+  const queryText = [query.symptom, query.context, query.rootCause, query.rawError].filter(Boolean).join(" ").toLowerCase();
+  const tokens = new Set(queryText.match(/[\p{L}\p{N}_]+/gu) ?? []);
+  const useful = [...tokens].filter(token => token.length > 2 && !OFFLINE_STOP.has(token));
+  const indexKey = `${savedFixes.length}:${savedFixes[0]?.id ?? ""}:${savedFixes.at(-1)?.id ?? ""}`;
+  let index = cachedOfflineIndex?.key === indexKey ? cachedOfflineIndex.index : undefined;
+  if (!index) {
+    const documents = savedFixes.map(fix => new Set(fixDocument(fix).toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []));
+    const frequency = new Map<string, number>();
+    for (const document of documents) for (const token of document) frequency.set(token, (frequency.get(token) ?? 0) + 1);
+    const byId = new Map(savedFixes.map((fix, index) => [fix.id, { fix, index }] as const));
+    index = { documents, frequency, byId };
+    cachedOfflineIndex = { key: indexKey, index };
+  }
+  const documentTokens = index.documents;
+  const lexical = new Set(lexicalIds);
+  const compatible = compatibleFixMechanism(query);
+  const shortlist = [...lexical].flatMap(id => index!.byId.has(id) ? [index!.byId.get(id)!] : []);
+  const ranked = shortlist.flatMap(({ fix, index: i }) => {
+    if (!compatible(fix)) return [];
+    const doc = documentTokens[i]!;
+    const overlap = useful.filter(token => doc.has(token));
+    const rare = overlap.reduce((sum, token) => sum + Math.log(1 + savedFixes.length / (1 + (index!.frequency.get(token) ?? 0))), 0);
+    const titleOverlap = useful.filter(token => fix.title.toLowerCase().includes(token)).length;
+    const concrete = overlap.filter(token => token.length >= 5 || /\d|[_-]/.test(token)).length;
+    if (overlap.length < 2 || concrete < 1 || rare < 2.2) return [];
+    const score = rare + titleOverlap * 0.8 + concrete * 0.35 + Number(lexical.has(fix.id)) * 0.3;
+    if (score < 16) return [];
+    const applicability = assessApplicability(query, fix, { similarity: Math.min(0.94, 0.58 + rare / 18), lexicalRank: lexical.has(fix.id) ? 1 : null });
+    if (applicability.verdict === "NOT_APPLICABLE") return [];
+    return [{ ...fix, score, similarity: Math.min(0.98, 0.55 + score / 24), rerankScore: null, applicability }];
+  }).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, 3);
+  const high = ranked.length > 0 && (!ranked[1] || ranked[0]!.score - ranked[1]!.score >= 0.7);
+  return { status: ranked.length ? "CANDIDATES" as const : "NO_MATCH" as const, action: high ? "APPLY_AND_VERIFY" : "REVIEW_CANDIDATES", candidates: ranked, highConfidence: high, search: { provider: "local-lexical", tier: "L1", timing: { totalMs: performance.now() - started } } };
+}
 
 type SearchOptions = {
   model?: string;

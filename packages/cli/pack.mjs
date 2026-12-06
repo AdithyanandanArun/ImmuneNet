@@ -38,14 +38,20 @@ async function collect(name) {
 
 function rewriteImports(code, filename) {
   const source = ts.createSourceFile(filename, code, ts.ScriptTarget.ESNext);
-  for (const statement of [...source.statements].reverse()) {
-    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
-    const specifier = statement.moduleSpecifier;
-    if (!specifier || !ts.isStringLiteral(specifier) || !specifier.text.startsWith(internal)) continue;
-    const alias = `#immunenet/${specifier.text.slice(internal.length)}`;
-    if (!imports[alias]) throw new Error(`Missing packaged export for ${specifier.text}`);
-    code = code.slice(0, specifier.getStart(source)) + JSON.stringify(alias) + code.slice(specifier.end);
+  const replacements = [];
+  function visit(node) {
+    let specifier;
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && ts.isStringLiteral(node.moduleSpecifier)) specifier = node.moduleSpecifier;
+    else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteral(node.arguments[0])) specifier = node.arguments[0];
+    if (specifier?.text.startsWith(internal)) {
+      const alias = `#immunenet/${specifier.text.slice(internal.length)}`;
+      if (!imports[alias]) throw new Error(`Missing packaged export for ${specifier.text}`);
+      replacements.push({ start: specifier.getStart(source), end: specifier.end, alias });
+    }
+    ts.forEachChild(node, visit);
   }
+  visit(source);
+  for (const { start, end, alias } of replacements.reverse()) code = code.slice(0, start) + JSON.stringify(alias) + code.slice(end);
   return code;
 }
 

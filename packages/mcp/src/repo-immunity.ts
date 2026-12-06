@@ -4,16 +4,14 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
-  generateLockSigningKeyPair,
   hashSources,
   invalidateAffectedEntries,
   isEvidenceValid,
   recordEvidence,
-  signImmunityLock,
-  verifyImmunityLockSignature,
   type ImmunityEntryV2,
   type ImmunityLockV2,
-} from "@immunenet/engine";
+} from "@immunenet/engine/immunity-memory";
+import { generateLockSigningKeyPair, signImmunityLock, verifyImmunityLockSignature } from "@immunenet/engine/lock-signing";
 import { dependencyClosure, dependentClosure, updateCapabilityIndex, type CapabilityIndex } from "@immunenet/indexer";
 import { digestJson } from "@immunenet/protocol";
 import { AdapterCache, runIsolatedRegressionCheck } from "./fix-repair.ts";

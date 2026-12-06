@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { detectFamilies, type ImmunityLockV2 } from "@immunenet/engine";
+import { detectFamilies } from "@immunenet/engine/preemptive";
+import type { ImmunityLockV2 } from "@immunenet/engine/immunity-memory";
 import { buildFailureFingerprint } from "./fix-applicability.ts";
 import type { SavedFix } from "./fix-store.ts";
 
