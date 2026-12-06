@@ -164,15 +164,20 @@ test("search_fixes grounds local targetFiles and testCommand from repoPath on hi
   process.env.IMMUNENET_FIX_DB = join(indexDirectory, "grounded.sqlite");
   try {
     const honoRepo = fileURLToPath(new URL("../../../fixtures/bench/hono-sse-retry-injection/repo", import.meta.url));
-    const hit = (await searchOffline({ symptom: "SSE retry field allows CR or LF line injection", repoPath: honoRepo })).structuredContent as {
+    const sseBefore = readFileSync(join(honoRepo, "src/sse.js"), "utf8");
+    const hit = (await searchOffline({ symptom: "SSE retry field allows CR or LF line injection", repoPath: honoRepo })).structuredContent as unknown as {
       status: string;
       action: string;
-      candidates: Array<{ id: string }>;
+      candidates: Array<{ id: string; executionPath?: string; deterministicPatch?: { templateId: string; diffPreview: string } }>;
       repoContext?: { targetFiles: Array<{ path: string; excerpt: string }>; testCommand?: string; note?: string };
     };
     assert.equal(hit.status, "CANDIDATES");
     assert.equal(hit.action, "APPLY_AND_VERIFY");
     assert.equal(hit.candidates.length, 1);
+    assert.equal(hit.candidates[0]?.executionPath, "EXACT_VERIFIED_REUSE");
+    assert.equal(hit.candidates[0]?.deterministicPatch?.templateId, "sse-crlf-injection-guard");
+    assert.ok(hit.candidates[0]?.deterministicPatch?.diffPreview);
+    assert.equal(readFileSync(join(honoRepo, "src/sse.js"), "utf8"), sseBefore, "search must not mutate the repository");
     assert.ok(hit.repoContext?.targetFiles.some(f => f.path === "src/sse.js" && f.excerpt.includes("retry")));
     assert.equal(hit.repoContext?.testCommand, "npm test");
     assert.match(hit.repoContext?.note ?? "", /ignore upstream/i);
@@ -181,12 +186,13 @@ test("search_fixes grounds local targetFiles and testCommand from repoPath on hi
     const miss = (await searchOffline({ symptom: "CSV reader splits quoted cell with embedded newline into broken rows", repoPath: csvRepo })).structuredContent as {
       status: string;
       action: string;
-      candidates: unknown[];
+      candidates: Array<{ deterministicPatch?: unknown }>;
       repoContext?: { targetFiles: Array<{ path: string; excerpt: string }>; testCommand?: string };
     };
     assert.equal(miss.status, "NO_MATCH");
     assert.equal(miss.action, "CONTINUE_WITHOUT_IMMUNENET");
     assert.equal(miss.candidates.length, 0);
+    assert.equal(miss.candidates.some(candidate => candidate.deterministicPatch), false);
     assert.ok(miss.repoContext?.targetFiles.some(f => f.path === "src/parser.js" && f.excerpt.includes("parseCsv")));
     assert.equal(miss.repoContext?.testCommand, "npm test");
   } finally {

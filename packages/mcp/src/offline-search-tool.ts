@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, existsSync } from "node:fs";
 import { channel } from "node:diagnostics_channel";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { searchSavedFixesOffline } from "./fix-search.ts";
 import { openFixStore } from "./fix-store.ts";
 import { locateRepoContext } from "./repo-locator.ts";
+import { listRepairTemplates } from "./repair-templates.ts";
 
 let store: ReturnType<typeof openFixStore> | undefined;
 const perfChannel = channel("immunenet.search_fixes");
@@ -36,7 +37,7 @@ export async function searchOffline(query: { symptom?: string; rawError?: string
     const dbMs = performance.now() - dbStarted;
     const matches = await searchSavedFixesOffline({ symptom, context: query.context, rootCause: query.rootCause }, fixes, lexicalIds);
     const selected = matches.action === "APPLY_AND_VERIFY" ? matches.candidates.slice(0, 1) : matches.candidates;
-    const candidates = selected.map(candidate => ({
+    const candidates: Array<Record<string, unknown>> = selected.map(candidate => ({
       id: candidate.id, title: candidate.title, symptom: candidate.symptom,
       ...(candidate.rootCause ? { rootCause: candidate.rootCause } : {}),
       resolution: candidate.resolution, verification: candidate.verification.check,
@@ -45,6 +46,31 @@ export async function searchOffline(query: { symptom?: string; rawError?: string
     const locateText = [symptom, query.context, query.rootCause, candidates[0]?.title, candidates[0]?.rootCause].filter(Boolean).join(" ");
     const locateStart = performance.now();
     const repoContext = locateRepoContext(query.repoPath, locateText, { hasCandidates: candidates.length > 0 });
+    if (repoContext && matches.action === "APPLY_AND_VERIFY" && candidates[0]) {
+      if (query.repoPath) {
+        for (const target of repoContext.targetFiles) {
+          const filePath = resolve(query.repoPath, target.path);
+          if (!existsSync(filePath)) continue;
+          const source = readFileSync(filePath, "utf8");
+          for (const template of listRepairTemplates()) {
+            const preview = template.applyDeterministic(source, filePath);
+            if (preview.applied && preview.diffPreview) {
+              candidates[0] = {
+                ...candidates[0], executionPath: "EXACT_VERIFIED_REUSE",
+                deterministicPatch: {
+                  templateId: preview.templateId,
+                  templateVersion: preview.templateVersion,
+                  filePath: target.path,
+                  diffPreview: preview.diffPreview.slice(0, 500),
+                },
+              };
+              break;
+            }
+          }
+          if (candidates[0]?.executionPath === "EXACT_VERIFIED_REUSE") break;
+        }
+      }
+    }
     const repoLocateMs = performance.now() - locateStart;
     const totalMs = performance.now() - started;
     perfChannel.publish({ coldStartMs, dbMs, syncMs: 0, hostedInferenceMs: 0, networkTransitMs: 0, repoLocateMs, totalMs });

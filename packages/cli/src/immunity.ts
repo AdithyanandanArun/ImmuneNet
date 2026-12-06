@@ -2,15 +2,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { analyzeImplementationRequest, type ImmunityEntryV2 } from "@immunenet/engine";
-import { configureFixSync } from "@immunenet/mcp/fix-sync";
-import { openFixStore } from "@immunenet/mcp/fix-store";
+import type { ImmunityEntryV2, LockVerificationResult } from "@immunenet/engine";
 import {
   createLocalSigningKey, detectRepoLanguage, fixDatabasePath, IMMUNITY_FILE, loadImmunity, loadLocalSigningKey, loadTrustedPublicKeys, localSigningKeyPath,
   repoRelative, runGuard, saveImmunity, saveTrustedPublicKey,
 } from "@immunenet/mcp/repo-immunity";
-import { digestJson } from "@immunenet/protocol";
-import { verifyImmunityLockSignature, type LockVerificationResult } from "@immunenet/engine";
 
 async function readStdin(limit = 256 * 1024): Promise<string> {
   if (process.stdin.isTTY) return "";
@@ -34,8 +30,11 @@ function emitHookContext(event: string, additionalContext: string) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext } }));
 }
 
-function savedFixes() {
+async function savedFixes() {
   try {
+    const [{ configureFixSync }, { openFixStore }] = await Promise.all([
+      import("@immunenet/mcp/fix-sync"), import("@immunenet/mcp/fix-store"),
+    ]);
     let namespace: string | undefined;
     try { namespace = configureFixSync()?.namespace; } catch { /* sync misconfiguration does not block local reads */ }
     const path = fixDatabasePath(process.env, namespace);
@@ -51,6 +50,7 @@ const IMPLEMENTATION = /\b(add|implement|build|create|write|refactor|introduce|s
 
 /** PRE-01..03: known-failure constraints for an implementation request. */
 export async function runPreflightCommand(args: string[]): Promise<number> {
+  const { analyzeImplementationRequest } = await import("@immunenet/engine");
   const { values } = parseArgs({ args, options: {
     task: { type: "string" }, repo: { type: "string" }, json: { type: "boolean" }, hook: { type: "boolean" },
   } });
@@ -70,7 +70,7 @@ export async function runPreflightCommand(args: string[]): Promise<number> {
   const root = gitRoot(resolve(repo ?? "."));
   let protections: ImmunityEntryV2[] = [];
   try { protections = loadImmunity(root).vaccines.filter(entry => entry.check && entry.state !== "rejected"); } catch { /* optional */ }
-  const fixes = savedFixes();
+  const fixes = await savedFixes();
   const known = new Set(fixes.map(fix => fix.id));
   const lockCandidates = protections.filter(entry => !entry.fixId || !known.has(entry.fixId)).map(entry => ({
     id: entry.digest, title: entry.title ?? "Repository protection", symptom: entry.title ?? "", context: entry.family ?? "",
@@ -125,13 +125,14 @@ export async function runGuardCommand(args: string[]): Promise<number> {
 }
 
 /** Stable, credential-free repository identity used for cross-device immunity sync (MEM-06). */
-export function repositoryKey(root: string): string {
+export async function repositoryKey(root: string): Promise<string> {
   let remote = "";
   try {
     remote = execFileSync("git", ["config", "--get", "remote.origin.url"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch { /* no remote */ }
   if (!remote) throw new Error("Immunity sync needs a git remote named origin to identify the repository");
   const normalized = remote.replace(/^[a-z+]+:\/\/(?:[^@/]+@)?/i, "").replace(/^[^@]+@/, "").replace(":", "/").replace(/\.git$/, "").toLowerCase();
+  const { digestJson } = await import("@immunenet/protocol");
   return digestJson({ repository: normalized }).slice(7, 39);
 }
 
@@ -162,6 +163,7 @@ export async function runImmunityCommand(args: string[]): Promise<number> {
     return 0;
   }
   if (action === "verify") {
+    const { verifyImmunityLockSignature } = await import("@immunenet/engine");
     const lock = loadImmunity(root);
     const trustedPublicKeys = loadTrustedPublicKeys(root);
     const result = verifyImmunityLockSignature(lock, { ...(trustedPublicKeys ? { trustedPublicKeys } : {}) });
@@ -198,9 +200,10 @@ export async function runImmunityCommand(args: string[]): Promise<number> {
     return 0;
   }
   if (action !== "push" && action !== "pull") throw new Error("Usage: immunenet immunity keygen|sign|verify|list|push|pull|approve|reject [--repo <path>] [--json]");
+  const { configureFixSync } = await import("@immunenet/mcp/fix-sync");
   const sync = configureFixSync();
   if (!sync) throw new Error("Immunity sync requires `immunenet auth login` or IMMUNENET_API_URL/IMMUNENET_API_TOKEN");
-  const url = new URL(`/api/v1/immunity/${repositoryKey(root)}`, sync.endpoint);
+  const url = new URL(`/api/v1/immunity/${await repositoryKey(root)}`, sync.endpoint);
   const headers = { authorization: `Bearer ${sync.token}`, "content-type": "application/json" };
   const local = loadImmunity(root);
   if (action === "push") {
