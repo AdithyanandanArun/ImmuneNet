@@ -11,6 +11,7 @@ import {
   type EvidenceLevel,
   type RepairArtifact,
 } from "./fix-artifacts.ts";
+import { findRepairTemplate, type TemplateApplication } from "./repair-templates.ts";
 
 export type ExecutionPath =
   | "EXACT_VERIFIED_REUSE"
@@ -103,6 +104,42 @@ export function renderRepairGuidance(
   const symbol = target.symbol ?? "the target symbol";
   const file = target.file ?? "the target file";
   return template.guidance.replace(/\{symbol\}/g, symbol).replace(/\{file\}/g, file);
+}
+
+export type DeterministicRepairResult = TemplateApplication & {
+  path?: ExecutionPath;
+  frontierTokensNeeded?: FrontierTokensNeeded;
+  rollbackApplied?: boolean;
+};
+
+export async function tryDeterministicRepair(options: {
+  templateId: string;
+  source: string;
+  filePath: string;
+  dryRun?: boolean;
+  reproduce?: () => Promise<boolean>;
+  verify?: (patchedSource: string) => Promise<boolean>;
+}): Promise<DeterministicRepairResult> {
+  const template = findRepairTemplate(options.templateId);
+  if (!template) return { applied: false, reason: "Unknown deterministic template.", templateId: options.templateId, templateVersion: "1.0.0" };
+  const patch = template.applyDeterministic(options.source, options.filePath);
+  if (!patch.applied || !patch.patchedSource) return patch;
+  const reproduce = await options.reproduce?.() ?? false;
+  if (!reproduce) return { ...patch, applied: false, patchedSource: undefined, reason: "Regression reproduction did not pass before applying the template." };
+  if (options.dryRun !== false) return { ...patch, path: "TRANSFERABLE_ADAPT", frontierTokensNeeded: "minimal" };
+  if (!options.verify) return { ...patch, applied: false, patchedSource: undefined, reason: "A verification callback is required before applying a repair." };
+
+  const file = resolve(options.filePath);
+  const original = readFileSync(file, "utf8");
+  if (original !== options.source) return { ...patch, applied: false, patchedSource: undefined, reason: "Target changed after template precondition check." };
+  writeFileSync(file, patch.patchedSource, "utf8");
+  try {
+    if (options.verify && !await options.verify(patch.patchedSource)) throw new Error("Patched source failed verification.");
+  } catch (error) {
+    writeFileSync(file, original, "utf8");
+    return { ...patch, applied: false, patchedSource: undefined, rollbackApplied: true, reason: error instanceof Error ? error.message : "Verification failed; original source restored." };
+  }
+  return { ...patch, path: "EXACT_VERIFIED_REUSE", frontierTokensNeeded: "zero" };
 }
 
 export type AdapterRecord = {

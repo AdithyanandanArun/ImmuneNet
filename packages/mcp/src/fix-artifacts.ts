@@ -2,6 +2,7 @@ import { digestJson, type VaccineManifest } from "@immunenet/protocol";
 import * as z from "zod/v4";
 import { buildFailureFingerprint } from "./fix-applicability.ts";
 import { classifyFixMechanism } from "./fix-mechanism.ts";
+import { findRepairTemplate, listRepairTemplates, templateIdForMechanism, type RepairTemplate } from "./repair-templates.ts";
 
 export const evidenceLevelSchema = z.enum([
   "agent-reported",
@@ -38,6 +39,7 @@ export const artifactRepairPlanSchema = z.object({
   preconditions: z.array(z.string()),
   constraints: z.array(z.string()),
   templateId: z.string().optional(),
+  templateVersion: z.string().optional(),
 });
 
 export const artifactEvidenceSchema = z.object({
@@ -76,13 +78,14 @@ export type RepairArtifact = z.infer<typeof repairArtifactSchema>;
 
 export type DeterministicTemplate = {
   id: string;
+  version?: string;
   matches: ReadonlyArray<{ failureFamily: string; mechanism: string }>;
   strategy: string;
   constraints: string[];
   guidance: string;
 };
 
-export const deterministicTemplates: readonly DeterministicTemplate[] = [
+const legacyTemplates: readonly DeterministicTemplate[] = [
   {
     id: "in-flight-dedupe",
     matches: [{ failureFamily: "async-concurrency", mechanism: "repeated-work" }],
@@ -136,14 +139,29 @@ export const deterministicTemplates: readonly DeterministicTemplate[] = [
   },
 ];
 
+export const deterministicTemplates: readonly DeterministicTemplate[] = [
+  ...legacyTemplates,
+  ...listRepairTemplates().map(template => ({
+    id: template.id,
+    version: template.version,
+    matches: [{ failureFamily: template.family, mechanism: template.mechanism }],
+    strategy: template.strategy,
+    constraints: template.constraints,
+    guidance: template.guidance,
+  })),
+];
+
 export function findTemplate(templateId: string): DeterministicTemplate | undefined {
-  return deterministicTemplates.find(template => template.id === templateId);
+  return deterministicTemplates.find(template => template.id === templateId)
+    ?? (findRepairTemplate(templateId) ? deterministicTemplates.find(template => template.id === templateId) : undefined);
 }
+
+export function listTemplates(): readonly DeterministicTemplate[] { return deterministicTemplates; }
 
 export function templateIdFor(failureFamily: string, mechanism: string): string | undefined {
   return deterministicTemplates.find(template =>
     template.matches.some(match => match.failureFamily === failureFamily && match.mechanism === mechanism),
-  )?.id;
+  )?.id ?? templateIdForMechanism(failureFamily, mechanism);
 }
 
 const FAMILY_CONSTRAINTS: Record<string, readonly string[]> = {
@@ -235,6 +253,7 @@ export function upgradeFixToArtifact(fix: UpgradeFixInput, options: UpgradeOptio
       preconditions: requires.length ? requires.map(value => `Requires ${value}`) : ["Preserve existing behavior"],
       constraints: template?.constraints ?? defaultConstraints(mechanism.family),
       ...(templateId ? { templateId } : {}),
+      ...(template?.version ? { templateVersion: template.version } : {}),
     },
     evidence: evidenceBase,
   };
