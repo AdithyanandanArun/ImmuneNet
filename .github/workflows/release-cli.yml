@@ -1,8 +1,9 @@
 name: Release CLI
 
 # Packs the unscoped `immunenet` npm package, smoke-tests a clean install, and
-# publishes it with npm provenance. Tag pushes (vX.Y.Z) publish and create a
-# GitHub Release. Manual runs default to dry_run, which packs and smoke-tests only.
+# publishes it with npm trusted publishing (OIDC, no NPM_TOKEN) and provenance.
+# Tag pushes (vX.Y.Z) publish and create a GitHub Release. Manual runs default to
+# dry_run, which packs and smoke-tests only.
 
 on:
   push:
@@ -30,6 +31,10 @@ jobs:
           node-version: "24.23.0"
           registry-url: "https://registry.npmjs.org"
           cache: "npm"
+
+      # Trusted publishing needs npm 11.5.1 or newer; pin the repository's npm version.
+      - name: Install pinned npm
+        run: npm install --global npm@12.2.3
 
       - name: Install dependencies
         run: npm ci
@@ -89,20 +94,10 @@ jobs:
           path: dist/immunenet-*.tgz
           if-no-files-found: error
 
-      - name: Check npm token
-        if: github.event_name == 'push' || inputs.dry_run != true
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "${NPM_TOKEN:-}" ]; then
-            echo "::error::The NPM_TOKEN repository secret is required to publish immunenet. Add an npm automation token, or run this workflow with dry_run enabled."
-            exit 1
-          fi
-
       - name: Publish to npm
         if: github.event_name == 'push' || inputs.dry_run != true
+        # Authenticates through the npm trusted publisher for this workflow (id-token: write).
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           WORKSPACE: ${{ github.workspace }}
         run: |
           set -euo pipefail
