@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { digestJson, parseManifest } from "@immunenet/protocol";
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
@@ -9,8 +8,13 @@ import { fixInstructions, registerFixTools } from "./fix-tools.ts";
 export async function startMcpServer(): Promise<void> {
   const paths = z.array(z.string().min(1).max(4096)).max(25)
     .parse(JSON.parse(process.env.IMMUNENET_MCP_MANIFESTS ?? "[]"));
-  const manifests = await Promise.all(paths.map(async (path) => parseManifest(JSON.parse(await readFile(path, "utf8")))));
-  const catalog = new Map(manifests.map((manifest) => [digestJson(manifest), manifest]));
+  let manifests: Awaited<ReturnType<typeof import("@immunenet/protocol").parseManifest>>[] = [];
+  let catalog = new Map<string, (typeof manifests)[number]>();
+  if (paths.length) {
+    const { digestJson, parseManifest } = await import("@immunenet/protocol");
+    manifests = await Promise.all(paths.map(async (path) => parseManifest(JSON.parse(await readFile(path, "utf8")))));
+    catalog = new Map(manifests.map((manifest) => [digestJson(manifest), manifest]));
+  }
   const repoPath = process.env.IMMUNENET_MCP_REPO;
   const revision = process.env.IMMUNENET_MCP_REVISION;
   const approvedPath = process.env.IMMUNENET_MCP_LOCK;
@@ -75,6 +79,9 @@ export async function startMcpServer(): Promise<void> {
   }, () => result({ running, latest: latest ?? null }));
 
   await server.connect(new StdioServerTransport());
+  if (!process.env.IMMUNENET_FIX_DB && !process.env.IMMUNENET_API_URL && !process.env.IMMUNENET_API_TOKEN && !process.env.SIE_BASE_URL && !process.env.SIE_API_KEY && process.env.IMMUNENET_BUNDLED_COMMUNITY !== "0") {
+    void import("./offline-search-tool.ts");
+  }
 }
 
 if (import.meta.main) await startMcpServer();

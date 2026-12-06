@@ -16,8 +16,12 @@ export {
   type StoredAuthUser,
 } from "./auth-store.ts";
 
-export const fixText = (max: number) => z.string().trim().min(1).max(max).refine(value => value.isWellFormed() && !value.includes("\u0000"));
-export const fixId = z.string().regex(/^sha256:[a-f0-9]{64}$/);
+export const fixText = (max: number) => z.string().trim().superRefine((value, context) => {
+  if (!value.length || value.length > max || !value.isWellFormed() || value.includes("\u0000")) context.addIssue({ code: "custom", message: `Expected 1 to ${max} well-formed characters` });
+});
+export const fixId = z.string().superRefine((value, context) => {
+  if (!/^sha256:[a-f0-9]{64}$/.test(value)) context.addIssue({ code: "custom", message: "Expected a SHA-256 fix id" });
+});
 export const fixInput = z.strictObject({
   title: fixText(160),
   symptom: fixText(1200),
@@ -28,7 +32,9 @@ export const fixInput = z.strictObject({
 });
 
 const wireEventId = z.string().regex(fixEventIdPattern);
-export const fixOutcomeId = z.string().toLowerCase().pipe(wireEventId);
+export const fixOutcomeId = z.string().toLowerCase().superRefine((value, context) => {
+  if (!fixEventIdPattern.test(value)) context.addIssue({ code: "custom", message: "Expected a fix event id" });
+});
 const eventBase = { eventId: wireEventId, id: fixId };
 const eventSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...eventBase, type: z.literal("save"), createdAt: z.iso.datetime(), fix: fixInput }),

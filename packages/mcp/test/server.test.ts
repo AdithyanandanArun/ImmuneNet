@@ -13,7 +13,7 @@ test("client discovers and inspects the queued cancellation vaccine through stdi
   const client = new Client({ name: "immunenet-stdio-test", version: "1.0.0" });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [executable],
-    env: { IMMUNENET_MCP_MANIFESTS: JSON.stringify([manifest]) },
+    env: { IMMUNENET_MCP_MANIFESTS: JSON.stringify([manifest]), IMMUNENET_MCP_ALL_TOOLS: "1" },
   }));
   try {
     const listed = await client.listTools();

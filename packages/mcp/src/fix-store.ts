@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { digestJson } from "@immunenet/protocol";
+import { digestJson } from "./fix-hash.ts";
 
 export type FixInput = {
   title: string;

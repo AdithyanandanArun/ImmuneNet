@@ -40,8 +40,9 @@ const END = "<!-- immunenet:fix-memory:end -->";
 const GUIDANCE = [
   "## ImmuneNet fix memory",
   "",
-  "For an ordinary bug, call `search_fixes` once with the symptom and `repoPath`. Adapt an applicable candidate and verify locally; do not save or report a reused fix that succeeds.",
-  "On `NO_MATCH`, solve normally; call `save_fix` only for a non-obvious reusable root cause after a local check.",
+  "On a bug task, call `search_fixes` once with a crisp symptom and `repoPath`.",
+  "For `APPLY_AND_VERIFY`, adapt the resolution and verify locally; skip exploration and do not save or report success.",
+  "For `NO_MATCH`, solve normally. Use `save_fix` only for novel reusable root causes, not trivial or local fixes.",
   "Omit secrets, credentials, raw logs, and unrelated work. If search is unavailable, continue normally and say so.",
 ].join("\n");
 const MARKDOWN_BLOCK = [BEGIN, GUIDANCE, END].join("\n");

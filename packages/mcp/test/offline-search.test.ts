@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { after, test } from "node:test";
 import { searchSavedFixesOffline } from "../src/fix-search.ts";
 import { openFixStore } from "../src/fix-store.ts";
@@ -9,13 +12,19 @@ import { openFixStore } from "../src/fix-store.ts";
 const community = JSON.parse(readFileSync(new URL("../../../data/community-fixes.json", import.meta.url), "utf8")) as {
   items: Array<{ id: string; createdAt: string; fix: { title: string; symptom: string; context: string; rootCause?: string; resolution: string; verification: { check: string; outcome: "passed" } } }>;
 };
+const preflight = JSON.parse(readFileSync(new URL("../../../fixtures/evaluation/preflight/cases.json", import.meta.url), "utf8")) as {
+  cases: Array<{ id: string; request: string; language: string; expectedFixIds: string[]; isNegative: boolean }>;
+};
+const agentResults = JSON.parse(readFileSync(new URL("../../../fixtures/evaluation/agent/results-0.3.0.json", import.meta.url), "utf8")) as {
+  results: Array<{ scenario: string; codexStdout: string }>;
+};
 const indexDirectory = mkdtempSync(join(tmpdir(), "immunenet-offline-index-"));
 const indexStore = openFixStore(join(indexDirectory, "fixes.sqlite"));
 indexStore.seedCommunity(community.items);
 const fixes = indexStore.list();
 after(() => { indexStore.close(); rmSync(indexDirectory, { recursive: true, force: true }); });
-function search(symptom: string) {
-  return searchSavedFixesOffline({ symptom }, fixes, indexStore.lexical(symptom));
+async function search(symptom: string, language?: string) {
+  return searchSavedFixesOffline({ symptom, ...(language ? { env: { language, frameworks: [], dependencies: {} } } : {}) }, fixes, indexStore.lexical(symptom));
 }
 
 test("bundled seed inserts 270 fixes once in one quick transaction", () => {
@@ -36,7 +45,7 @@ test("bundled seed inserts 270 fixes once in one quick transaction", () => {
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test("offline lexical search finds four bundled fixes without upstream names", () => {
+test("offline lexical search finds four bundled fixes without upstream names", async () => {
   const queries = [
     ["SSE retry field injection bug so CR or LF cannot inject extra SSE fields", "writeSSE did not reject"],
     ["Router options supplied as the string false behave as enabled instead of boolean false", "Router options passed as the string"],
@@ -44,14 +53,14 @@ test("offline lexical search finds four bundled fixes without upstream names", (
     ["record key stringifying to __proto__ bypasses prototype guard", "__proto__ bypassed the guard"],
   ];
   for (const [symptom, expectedTitle] of queries) {
-    const result = search(symptom!);
+    const result = await search(symptom!);
     assert.equal(result.status, "CANDIDATES", symptom);
     assert.match(result.candidates[0]!.title, new RegExp(expectedTitle!, "i"));
     assert.equal(result.action, "APPLY_AND_VERIFY");
   }
 });
 
-test("offline lexical search rejects diverse unrelated hard negatives", () => {
+test("offline lexical search rejects diverse unrelated hard negatives", async () => {
   const queries = [
     "JWT signature verification accepts a forged algorithm", "React stale closure in useEffect reads old state",
     "CSS grid layout places an item in the wrong column", "SQL pagination skips duplicate rows at page boundaries",
@@ -61,10 +70,67 @@ test("offline lexical search rejects diverse unrelated hard negatives", () => {
     "Python async function raises on empty input", "Go HTTP handler returns the wrong status code",
     "Redis connection pool leaks sockets", "Python date parser accepts an invalid leap day",
   ];
-  search(queries[0]!); // Build the in-memory IDF index before measuring query latency.
+  await search(queries[0]!); // Build the in-memory IDF index before measuring query latency.
   const started = performance.now();
   for (const symptom of queries) {
-    assert.equal(search(symptom).status, "NO_MATCH", symptom);
+    assert.equal((await search(symptom)).status, "NO_MATCH", symptom);
   }
   assert.ok(performance.now() - started < queries.length * 15, `offline search averaged ${(performance.now() - started) / queries.length}ms per hard negative`);
+});
+
+test("offline L1 ranks all labeled preflight requests and rejects every negative", async () => {
+  let positiveRankOne = 0;
+  const failures: string[] = [];
+  for (const item of preflight.cases) {
+    const result = await search(item.request, item.language);
+    if (item.isNegative) {
+      if (result.status !== "NO_MATCH") failures.push(`${item.id}: false positive ${result.candidates[0]?.title}`);
+      continue;
+    }
+    if (item.expectedFixIds.includes(result.candidates[0]?.id ?? "")) positiveRankOne += 1;
+    else failures.push(`${item.id}: got ${result.candidates[0]?.id ?? "NO_MATCH"}, expected ${item.expectedFixIds.join(",")}`);
+  }
+  assert.ok(positiveRankOne >= 29, `rank-one positives ${positiveRankOne}/30; ${failures.join("; ")}`);
+  assert.equal(failures.length, 0, failures.join("; "));
+});
+
+test("offline L1 matches all nine real Codex search calls", async () => {
+  const calls = agentResults.results.flatMap(run => run.codexStdout.split("\n").flatMap(line => {
+    try {
+      const item = JSON.parse(line);
+      return item.item?.type === "mcp_tool_call" && item.item.tool === "search_fixes" ? [{ scenario: run.scenario, ...item.item.arguments }] : [];
+    } catch { return []; }
+  }));
+  const unique = [...new Map(calls.map(call => [JSON.stringify(call), call])).values()];
+  assert.equal(unique.length, 9);
+  const expectedByScenario: Record<string, string> = {
+    "hono-sse-retry-injection": "sha256:feb073cf03f53b58ff083cd1623becdb850feaf11a55ddf24e7fe0638b9bb81d",
+    "fastify-string-false-option": "sha256:10dda960452a63be296d2484fe0da8638960c8ad6a732208b1238a961e65a794",
+    "http-negative-timeout-protected": "sha256:cb8f638d3d740b54318200cea5e70f5dd957a8546aca6871b23b0ca21a3ae5d0",
+    "record-proto": "sha256:d16c0d4650b4c2e45b832637e438f9c7996947a19d297f7ceccae6311e7d35ec",
+  };
+  for (const query of unique) {
+    const expected = Object.entries(expectedByScenario).find(([scenario]) => query.scenario.includes(scenario));
+    assert.ok(expected, `No expected fix mapping for ${query.symptom} (${query.scenario})`);
+    const result = await search([query.symptom, query.context].filter(Boolean).join(" "));
+    assert.equal(result.action, "APPLY_AND_VERIFY", query.scenario);
+    assert.equal(result.candidates[0]!.id, expected[1]);
+  }
+});
+
+test("default MCP tool schema stays under 4,800 JSON characters", async () => {
+  const serverPath = fileURLToPath(new URL("../src/server.ts", import.meta.url));
+  const client = new Client({ name: "schema-size-test", version: "1" });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [serverPath],
+    env: { IMMUNENET_FIX_DB: join(indexDirectory, "default-tools.sqlite") },
+  }));
+  try {
+    const { tools } = await client.listTools();
+    assert.equal(tools.length, 10, JSON.stringify(tools.map(tool => tool.name)));
+    assert.ok(JSON.stringify(tools).length <= 4800, `default tools/list is ${JSON.stringify(tools).length} characters`);
+  } finally {
+    await client.close();
+  }
 });
