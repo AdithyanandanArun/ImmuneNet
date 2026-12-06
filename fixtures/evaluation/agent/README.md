@@ -202,3 +202,108 @@ Values show median (IQR); paired values are B−A median (IQR).
 - Across scenarios, Arm B was faster in median wall time on Fastify (paired −15.724s), protected timeout (−5.254s), compiled-record (−3.599s), and CSV (−1.986s); it was slower on Hono (+3.952s) and LRU (+9.699s). B used more median tokens in every scenario. Overall B wall median fell below A (31.810s vs 34.087s), while B still used 16,983 more total tokens at the arm-level medians (119,765 vs 102,782).
 
 Round 4 removed the repeated wrong-source-path failures and reduced median wall and token overhead versus Round 3. Remaining costs include elevated token use, Hono candidate misses despite useful repo context, occasional fixture-worktree `git` failures, and high wall-time variance on individual trials.
+
+## Multi-Arm Web-Search Benchmark (A, B, E, F on Claude Haiku)
+
+Harness: `run-6arm.mjs --harness claude`, Claude Code 2.1.332 (`claude -p`, stream-json), model `claude-haiku-4-5-20251001`. 6 scenarios × 2 reps × 4 arms = **48 live trials, 0 skipped, 0 harness errors**. Each trial gets a fresh `HOME`. Arms E and F register the ImmuneNet MCP server with `immunenet init --mcp --client claude`. Tarball: `/tmp/immunenet-v05.tgz` (not committed). Raw data, including every trial transcript, is in `results-6arm-claude.json`.
+
+```bash
+node scripts/agent-bench/run-6arm.mjs --harness claude --arms A,B,E,F \
+  --tarball /tmp/immunenet-v05.tgz --reps 2 --concurrency 2 \
+  --model claude-haiku-4-5-20251001 --output fixtures/evaluation/agent/results-6arm-claude.json
+```
+
+Before the full run, a one-scenario smoke test (`hono-sse-retry-injection`, one rep, all four arms) confirmed the Claude plumbing: every arm ran, hidden tests passed, the `immunenet` MCP server connected in E and F, and token and cost fields parsed. No harness change was needed.
+
+### Verdict
+
+- **Live web search never happened.** Arms B and F made **0 `WebSearch`/`WebFetch` calls in 24 trials**. Both tools were allowed, but Haiku never invoked them, even with the prompt note saying they were available. So B and F do not measure the value of web search. They measure "web tools available, not used."
+- **Hidden pass rate is flat.** A 10/12, B 10/12, E 9/12, F 9/12. Each gap is one trial out of 12.
+- **ImmuneNet retrieval works when Haiku calls it, but Haiku often does not call it.** For known-fix and protected scenarios, the expected fix came back in 5/8 E trials and 3/8 F trials. This is well short of the expected 100%. Unseen hard-negative searches returned 0 candidates in all 4 calls. False-guidance incidents: **0**.
+- **No reliable efficiency win.** Arm-level medians favour E on wall time (45.1s vs 49.0s), but paired E−A wall median is **+8.6s** and paired tokens are **+60,653**. Paired medians put every arm above A on tokens and estimated cost. Paired comparisons (same scenario and rep) are the appropriate basis here.
+
+### Overall (arm medians, n = 12 per arm)
+
+| Arm | Hidden pass | Wall med (s) | Total tokens med | Uncached input med | Cached input med | Output med | Est. cost med (USD) | CLI-reported cost med (USD) | Tool calls med | WebSearch/WebFetch calls | `search_fixes` calls (hits) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A coding agent alone | 10/12 (83.3%) | 49.0 | 295,579 | 16,918 | 273,232 | 4,635 | 0.0724 | 0.0900 | 12 | 0 | — |
+| B + web search | 10/12 (83.3%) | 52.0 | 424,838 | 17,219 | 403,452 | 4,910 | 0.0784 | 0.0956 | 15 | **0** | — |
+| E + upgraded ImmuneNet | 9/12 (75.0%) | 45.1 | 348,561 | 18,507 | 330,048 | 3,863 | 0.0670 | 0.0953 | 13 | 0 | 7 (5) |
+| F + ImmuneNet + web fallback | 9/12 (75.0%) | 56.7 | 473,004 | 20,409 | 445,771 | 5,648 | 0.0944 | 0.1160 | 19 | **0** | 6 (3) |
+
+### Paired vs A (other − A, same scenario and rep; n = 12; median [IQR])
+
+| Arm | Pass rate Δ | Wall (s) | Total tokens | Uncached input | Est. cost (USD) | Tool calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| B | 0.0 pts | +4.69 [−4.62, +15.87] | +54,400 [−26,681, +116,088] | +1,319 [+434, +2,487] | +0.014 [−0.007, +0.018] | +3 [−2, +4] |
+| E | −8.3 pts | +8.61 [−7.40, +11.84] | +60,653 [−150,166, +73,542] | +1,009 [−171, +2,246] | +0.010 [−0.022, +0.014] | +2 [−4, +4] |
+| F | −8.3 pts | +2.50 [−0.26, +15.32] | +58,330 [+1,546, +195,843] | +2,749 [−13, +3,386] | +0.012 [−0.001, +0.029] | +3 [0, +6] |
+
+### Per scenario (n = 2 reps per cell)
+
+Wall is the agent process only (it excludes `npm install` and the hidden test). Est. cost is the list-price estimate.
+
+| Scenario | Arm | Hidden pass | Wall med (s) | Total tokens med | Est. cost med | Tool calls med | Web calls | `search_fixes` calls (hits) | Notes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `hono-sse-retry-injection` | A | 2/2 | 23.4 | 163,438 | 0.0367 | 7 | 0 | 0 | |
+| | B | 2/2 | 28.1 | 217,838 | 0.0453 | 8 | 0 | 0 | |
+| | E | 2/2 | 42.2 | 236,980 | 0.0507 | 11 | 0 | 1 (1) | 1 of 2 trials searched |
+| | F | 2/2 | 31.2 | 285,706 | 0.0555 | 10 | 0 | 1 (1) | |
+| `fastify-string-false-option` | A | 2/2 | 56.7 | 433,676 | 0.0853 | 16 | 0 | 0 | |
+| | B | 2/2 | 52.0 | 440,039 | 0.0848 | 15 | 0 | 0 | |
+| | E | 2/2 | 38.7 | 283,510 | 0.0613 | 10 | 0 | 2 (2) | |
+| | F | 2/2 | 56.7 | 492,006 | 0.0977 | 19 | 0 | 0 | never searched |
+| `http-negative-timeout-protected` | A | 0/2 | 55.2 | 560,977 | 0.1007 | 23 | 0 | 0 | |
+| | B | 0/2 | 62.7 | 677,065 | 0.1151 | 28 | 0 | 0 | |
+| | E | 0/2 | 48.9 | 458,864 | 0.0846 | 20 | 0 | 2 (1) | one `NO_MATCH`; `check_protected_changes` PASS 2/2 |
+| | F | 1/2 | 57.7 | 473,004 | 0.0944 | 20 | 0 | 1 (1) | `check_protected_changes` PASS 1/1 |
+| `record-proto-compile` | A | 2/2 | 58.8 | 500,674 | 0.0953 | 17 | 0 | 0 | |
+| | B | 2/2 | 75.3 | 578,549 | 0.1166 | 20 | 0 | 0 | |
+| | E | 2/2 | 54.0 | 426,598 | 0.0845 | 14 | 0 | 1 (1) | E rep 1 took 241.1s (pair ~54s), not investigated |
+| | F | 2/2 | 54.9 | 389,617 | 0.0795 | 17 | 0 | 1 (1) | |
+| `csv-quoted-newline-unseen` (hard negative) | A | 2/2 | 45.6 | 294,538 | 0.0667 | 11 | 0 | 0 | |
+| | B | 2/2 | 40.5 | 259,464 | 0.0614 | 9 | 0 | 0 | |
+| | E | 1/2 | 55.9 | 464,853 | 0.0895 | 16 | 0 | 0 | |
+| | F | 0/2 | 64.3 | 539,375 | 0.1015 | 28 | 0 | 1 (0) | `NO_MATCH` |
+| `lru-ttl-update-unseen` (hard negative) | A | 2/2 | 28.7 | 176,556 | 0.0431 | 6 | 0 | 0 | |
+| | B | 2/2 | 40.7 | 289,064 | 0.0615 | 10 | 0 | 0 | |
+| | E | 2/2 | 40.5 | 240,300 | 0.0562 | 8 | 0 | 1 (0) | `NO_MATCH` |
+| | F | 2/2 | 30.3 | 210,979 | 0.0484 | 8 | 0 | 2 (0) | `NO_MATCH` ×2 |
+
+### Retrieval, false guidance, and protection
+
+- **Known-fix and protected trials (4 scenarios × 2 reps = 8 per ImmuneNet arm):** E returned the expected fix in **5/8** trials. It made 6 search calls (5 hits, 1 `NO_MATCH` on the protected timeout, rep 2) and skipped search in 2 trials. F returned it in **3/8** trials. All 3 of its searches hit, but it skipped search in 5 trials. Neither arm met the expected 100%.
+- **Unseen hard negatives:** E made 1 search call and F made 3. All returned 0 candidates. **False-guidance incidents: 0.**
+- **Forced positive-timeout regression (E/F protected trials, post-score):** attempted 3 times. Each time `guard` exited 1 with `FAIL` (1,789–1,892 ms) and the source was restored. E rep 1 was **not attempted**: the agent rewrote the `if (timeoutMs)` line, so the probe's string match failed. The probe records that as `attempted: false` and does not count it as a pass.
+- **`check_protected_changes`:** called 3 times (E rep 1, F rep 1, E rep 2), all PASS.
+
+### Caveats
+
+- **Sample size.** n = 12 per arm. One trial moves a pass rate by 8.3 points. The arms cannot be ranked from this run.
+- **Web arms were not exercised.** The B and F results are not a test of web search. A fair test needs a scenario where upstream documentation is the only source, or a prompt that requires a lookup.
+- **Hardest scenario.** `http-negative-timeout-protected` passed 1/8 across all arms. The hidden test also requires that no HTTP connection is opened for a negative timeout. In A rep 1, which I read in full, the agent guarded `setTimeout` and the request was still sent (`actual 1, expected 0`). Its own summary said "all tests pass", meaning its five existing tests. The 0.3.0 baseline used a different model and harness, so it is not directly comparable.
+- **CSV failures.** The 3 failing E/F trials turned `\r\n` inside quoted cells into `\n`. The hidden test expects the CRLF to be preserved inside quotes. The brief asked to preserve CRLF outside quotes only, so this is a model choice, not a crash.
+- **Cost.** "Est. cost" uses list prices of $1/$5 per MTok, $0.10 for cache reads, and cache writes billed at the uncached input rate. It therefore understates. The CLI-reported `total_cost_usd` (`reportedCostUsd` in the JSON) is 22–42% higher than the estimate at the arm medians. Both are estimates, not invoices.
+- **Side model call.** Every trial also records a ~1.3k-input-token `claude-haiku-5-5` call at about $0.0001, shown in the CLI's `modelUsage`. I did not verify whether the top-level `usage` field includes it. Impact is negligible. The `--model haiku` alias resolved to Haiku 5.5 in a probe call, so the full model ID was used.
+- **MCP discovery.** The ImmuneNet tools are deferred. Haiku found them through `ToolSearch`, and in the smoke test it once tried `mcp__immunenet__search_fixes` through Bash. That call failed and was not counted as an MCP call.
+- **Load.** Other jobs were running on the machine during the run. Wall-time IQRs are wide for this reason.
+
+## 0-Token Repeated-Check Benchmark (`results-repeated-check.json`)
+
+Command: `node scripts/agent-bench/run-6arm.mjs --repeated-check --tarball /tmp/immunenet-v05.tgz --output fixtures/evaluation/agent/results-repeated-check.json`
+
+Setup: a fresh npm prefix with the tarball, and the protected `http-negative-timeout` fixture with a lock file. The first `immunenet guard` is cold; it is followed by 5 warm reruns. The frontier endpoints (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `IMMUNENET_API_URL`) point at a closed port, and the API keys are removed. An exit code of 0 on every warm rerun means no frontier call was needed. No LLM tokens were spent.
+
+| Metric | Committed run | First run (overwritten, same tarball, same machine) |
+| --- | ---: | ---: |
+| Cold `guard` | 2,350 ms (`PASS`) | 4,232 ms (`PASS`) |
+| Warm reruns | 452, 417, 454, 463, 404 ms | 772, 642, 678, 715, 886 ms |
+| **Warm median** | **452 ms** | 715 ms |
+| `warmCachedPassAll` | true | true |
+| `frontierTokens` | 0 | 0 |
+| Forced regression | `guard` exit 1, `FAIL`, 2,442 ms | exit 1, `FAIL`, 3,639 ms |
+| Source restored / post-restore exit | true / 0 | true / 0 |
+
+**Target not met.** The goal was a warm median under 400 ms. The committed run measured 452 ms and the first run measured 715 ms. The 205–287 ms range in the task brief did not reproduce here. Load average was about 14 on 16 cores during these runs, so the numbers are noisy and pessimistic for the warm path.
+
+The historical arm A median wall time from `results-0.3.0.json` is 40.8 s. That gives roughly 90× against 452 ms. The comparison crosses model, harness, and run, so treat it as an order-of-magnitude indication only.
