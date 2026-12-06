@@ -87,6 +87,8 @@ export function buildImmunityGraph(input: { fixes: readonly SavedFix[]; lock?: I
     }
     for (const family of families) edge(fixNode, node(`family:${family}`, "family", family), "belongs_to");
     const familyNode = primary;
+    // NET-04: a rejected transfer says where the fix did not apply; it stays attached to the same canonical family.
+    if (rejected) for (const family of families) edge(fixNode, node(`family:${family}`, "family", family), "transfer_rejected", rejected);
     if (fingerprint.language) edge(fixNode, node(`language:${fingerprint.language}`, "language", fingerprint.language), "observed_in");
     for (const framework of fingerprint.frameworks) edge(fixNode, node(`framework:${framework}`, "framework", framework), "observed_in");
     for (const dependency of fingerprint.dependencies) edge(fixNode, node(`dependency:${dependency}`, "dependency", dependency), "depends_on");
@@ -128,8 +130,9 @@ export function summarizeFamilies(graph: ImmunityGraph) {
     const verified = [...fixes].reduce((sum, id) => sum + Number((graph.nodes.find(item => item.id === id)?.data?.helped as number | undefined) ?? 0), 0);
     const protections = incoming(family.id, "guards").length;
     const discoveries = incoming(family.id, "variant_of").length;
+    const rejectedTransfers = incoming(family.id, "transfer_rejected").reduce((sum, item) => sum + item.weight, 0);
     return {
-      family: family.label, fixes: fixes.size, mechanisms: mechanisms.length, verifiedReuse: verified, protections, discoveries,
+      family: family.label, fixes: fixes.size, mechanisms: mechanisms.length, verifiedReuse: verified, protections, discoveries, rejectedTransfers,
       gap: discoveries > protections ? "unprotected discoveries" : fixes.size > 0 && protections === 0 ? "no local protection" : null,
     };
   }).sort((a, b) => b.fixes - a.fixes || a.family.localeCompare(b.family));

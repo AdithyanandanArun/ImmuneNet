@@ -98,21 +98,27 @@ export async function runPropagateCommand(args: string[]): Promise<number> {
   return exitCode;
 }
 
-/** NET-06: a stable key for a scenario within a repository, shared by every device exploring it. */
-export function scenarioKey(repo: string, scenario: string) {
+/**
+ * NET-06: a stable key for a scenario, shared by every device exploring it. By default the key is the repository's
+ * identity plus scenario content. A `contract` id instead shares one ledger across repositories that implement the
+ * same failure contract (same operations and inputs), so a peer can skip schedules a different codebase already ran.
+ */
+export function scenarioKey(repo: string, scenario: string, contract?: string) {
+  if (contract) return createHash("sha256").update(`contract\0${contract}`).digest("hex").slice(0, 32);
   const content = createHash("sha256").update(readFileSync(resolve(repo, scenario))).digest("hex");
   return createHash("sha256").update(`${repositoryKey(repo)}\0${scenario}\0${content}`).digest("hex").slice(0, 32);
 }
 
-export async function coordinatedExplore(options: Parameters<typeof exploreScenario>[0]) {
+export async function coordinatedExplore(options: Parameters<typeof exploreScenario>[0] & { contract?: string }) {
   const sync = configureFixSync();
   if (!sync) throw new Error("--coordinate requires `immunenet auth login` or IMMUNENET_API_URL/IMMUNENET_API_TOKEN");
-  const key = scenarioKey(options.repo, options.scenario);
+  const { contract, ...explore } = options;
+  const key = scenarioKey(explore.repo, explore.scenario, contract);
   const url = new URL(`/api/v1/exploration/${key}`, sync.endpoint);
   const headers = { authorization: `Bearer ${sync.token}`, "content-type": "application/json" };
   const pulled = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
   const ledger = pulled.ok ? await pulled.json() as { schedules: string[]; signatures: string[] } : { schedules: [], signatures: [] };
-  const result = await exploreScenario({ ...options, skipDigests: new Set(ledger.schedules) });
+  const result = await exploreScenario({ ...explore, skipDigests: new Set(ledger.schedules) });
   const known = new Set(ledger.signatures);
   const signatures = result.discoveries.filter(item => item.status === "confirmed").map(item => item.signature);
   const pushed = await fetch(url, {
