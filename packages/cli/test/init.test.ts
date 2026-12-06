@@ -29,6 +29,7 @@ const onboardingPaths = [
   "AGENTS.md",
   ".cursor/mcp.json",
   ".cursor/rules/immunenet-fix-memory.mdc",
+  "opencode.json",
 ];
 
 async function snapshot(directory: string) {
@@ -94,7 +95,7 @@ test("init --mcp configures every client, leaves the lock alone, and is idempote
     assert.equal(first.status, 0, first.stderr);
     const output = JSON.parse(first.stdout);
     assert.equal(output.client, "all");
-    assert.deepEqual(output.files.map((file: { status: string }) => file.status), Array(6).fill("created"));
+    assert.deepEqual(output.files.map((file: { status: string }) => file.status), Array(7).fill("created"));
     assert.equal(JSON.parse(await readFile(lockPath, "utf8")).note, "approved");
 
     assert.deepEqual(JSON.parse(await readFile(join(directory, ".mcp.json"), "utf8")), { mcpServers: { immunenet: serverEntry } });
@@ -115,7 +116,7 @@ test("init --mcp configures every client, leaves the lock alone, and is idempote
     const before = await snapshot(directory);
     const second = cli("init", "--mcp", "--repo", directory);
     assert.equal(second.status, 0, second.stderr);
-    assert.deepEqual(JSON.parse(second.stdout).files.map((file: { status: string }) => file.status), Array(6).fill("unchanged"));
+    assert.deepEqual(JSON.parse(second.stdout).files.map((file: { status: string }) => file.status), Array(7).fill("unchanged"));
     assert.deepEqual(await snapshot(directory), before);
   });
 });
@@ -359,7 +360,7 @@ test("init --mcp --hooks treats invalid or structurally unexpected settings as c
   });
 });
 
-test("init --hooks requires --mcp and a Claude-compatible client, and writes nothing on rejection", async () => {
+test("init --hooks requires --mcp and supports every provider client", async () => {
   await withRepository(async (directory) => {
     const withoutMcp = cli("init", "--repo", directory, "--hooks");
     assert.equal(withoutMcp.status, 3);
@@ -367,11 +368,21 @@ test("init --hooks requires --mcp and a Claude-compatible client, and writes not
     assert.equal(existsSync(join(directory, "immunenet.lock.json")), false);
 
     const codexOnly = cli("init", "--mcp", "--repo", directory, "--client", "codex", "--hooks");
-    assert.equal(codexOnly.status, 3);
-    assert.equal(codexOnly.stdout, "");
-    assert.match(codexOnly.stderr, /--hooks requires --client claude or all/);
-    assert.equal(existsSync(join(directory, "AGENTS.md")), false);
+    assert.equal(codexOnly.status, 0, codexOnly.stderr);
+    assert.match(await readFile(join(directory, ".codex/config.toml"), "utf8"), /notify = \["node", "\.immunenet\/hooks\/codex-hook\.mjs"\]/);
+    assert.equal(existsSync(join(directory, ".immunenet/hooks/codex-hook.mjs")), true);
     assert.equal(existsSync(join(directory, settingsPath)), false);
+
+    const cursorOnly = cli("init", "--mcp", "--repo", directory, "--client", "cursor", "--hooks");
+    assert.equal(cursorOnly.status, 0, cursorOnly.stderr);
+    assert.equal(existsSync(join(directory, ".cursor/hooks.json")), true);
+    assert.equal(existsSync(join(directory, ".immunenet/hooks/cursor-hook.mjs")), true);
+
+    const opencodeOnly = cli("init", "--mcp", "--repo", directory, "--client", "opencode", "--hooks");
+    assert.equal(opencodeOnly.status, 0, opencodeOnly.stderr);
+    assert.equal(existsSync(join(directory, ".opencode/plugins/immunenet-hooks.js")), true);
+    assert.equal(existsSync(join(directory, ".immunenet/hooks/opencode-hook.mjs")), true);
+    assert.equal(JSON.parse(await readFile(join(directory, "opencode.json"), "utf8")).mcp.servers.immunenet.command[0], "immunenet");
   });
 });
 
