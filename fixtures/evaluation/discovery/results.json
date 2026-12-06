@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-06T08:55:45.779Z",
+  "generatedAt": "2026-12-06T09:04:13.298Z",
   "environment": {
     "node": "v26.8.2",
     "platform": "linux-x64",
@@ -45,7 +45,6 @@
             "foundAtRun": 11,
             "testFile": ".immunenet/regressions/discovered-5bc44a30b7a4.test.mjs",
             "qualification": {
-              "correctedRepo": "/tmp/wt-discovery/fixtures/evaluation/discovery/.cache/async-cache-dedupe/fixed",
               "passes": 3,
               "runs": 3,
               "qualified": true
@@ -63,7 +62,7 @@
             }
           }
         ],
-        "wallMs": 23852,
+        "wallMs": 24202,
         "runsToFind": 11,
         "primaryViolation": "overlapping stale reads started 3 concurrent upstream fetches for the same key (expected at most 1)",
         "primaryOperators": [
@@ -99,7 +98,7 @@
         "confirmed": 0,
         "falsePositives": 0,
         "discoveries": [],
-        "wallMs": 20362
+        "wallMs": 20228
       },
       "emitted": [
         {
@@ -151,7 +150,6 @@
             "foundAtRun": 5,
             "testFile": ".immunenet/regressions/discovered-37d249603746.test.mjs",
             "qualification": {
-              "correctedRepo": "/tmp/wt-discovery/fixtures/evaluation/discovery/.cache/p-queue/fixed",
               "passes": 3,
               "runs": 3,
               "qualified": true
@@ -169,7 +167,7 @@
             }
           }
         ],
-        "wallMs": 31573,
+        "wallMs": 31676,
         "runsToFind": 5,
         "primaryViolation": "aborting a queued task did not reject until the running task finished (queued task waited 113ms after abort)",
         "primaryOperators": [
@@ -205,7 +203,7 @@
         "confirmed": 0,
         "falsePositives": 0,
         "discoveries": [],
-        "wallMs": 27579
+        "wallMs": 27890
       },
       "emitted": [
         {
@@ -257,7 +255,6 @@
             "foundAtRun": 5,
             "testFile": ".immunenet/regressions/discovered-19fcc8cfc550.test.mjs",
             "qualification": {
-              "correctedRepo": "/tmp/wt-discovery/fixtures/evaluation/discovery/.cache/fastq/fixed",
               "passes": 3,
               "runs": 3,
               "qualified": true
@@ -275,7 +272,7 @@
             }
           }
         ],
-        "wallMs": 22700,
+        "wallMs": 23001,
         "runsToFind": 5,
         "primaryViolation": "fastq ran 3 workers concurrently with concurrency 1",
         "primaryOperators": [
@@ -311,7 +308,7 @@
         "confirmed": 0,
         "falsePositives": 0,
         "discoveries": [],
-        "wallMs": 18272
+        "wallMs": 19045
       },
       "emitted": [
         {
@@ -362,7 +359,6 @@
             "foundAtRun": 4,
             "testFile": ".immunenet/regressions/discovered-9bd08373f574.test.mjs",
             "qualification": {
-              "correctedRepo": "/tmp/wt-discovery/fixtures/evaluation/discovery/.cache/quick-lru/fixed",
               "passes": 3,
               "runs": 3,
               "qualified": true
@@ -380,7 +376,7 @@
             }
           }
         ],
-        "wallMs": 9061,
+        "wallMs": 8922,
         "runsToFind": 4,
         "primaryViolation": "quick-lru dropped a value written with a 60000ms maxAge immediately (got undefined, expected value-1)",
         "primaryOperators": [
@@ -415,7 +411,7 @@
         "confirmed": 0,
         "falsePositives": 0,
         "discoveries": [],
-        "wallMs": 8208
+        "wallMs": 8214
       },
       "emitted": [
         {
@@ -451,7 +447,7 @@
       "confirmed": 0,
       "falsePositives": 0,
       "discoveries": [],
-      "wallMs": 17194
+      "wallMs": 17047
     },
     {
       "id": "p-timeout",
@@ -466,7 +462,7 @@
       "confirmed": 0,
       "falsePositives": 0,
       "discoveries": [],
-      "wallMs": 15673
+      "wallMs": 15063
     }
   ],
   "summary": {

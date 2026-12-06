@@ -61,7 +61,9 @@ function summarizeRun(result) {
       reproductions: item.reproductions,
       foundAtRun: item.foundAtRun,
       testFile: item.testFile ?? null,
-      qualification: item.qualification ?? null,
+      qualification: item.qualification
+        ? { passes: item.qualification.passes, runs: item.qualification.runs, qualified: item.qualification.qualified }
+        : null,
       derivative: item.derivative ?? null,
     })),
   };

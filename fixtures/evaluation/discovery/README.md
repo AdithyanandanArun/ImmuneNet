@@ -12,12 +12,12 @@ on the buggy revision and three times on the fixed revision in a fresh `node --t
 
 | Package | Bug / issue | Buggy SHA | Fixed SHA | Found | Runs to find | Buggy wall | Minimized events | Emitted test qualified | False positives on fixed |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `async-cache-dedupe` | stale refresh dedupe — [issue #164](https://github.com/mcollina/async-cache-dedupe/issues/164) / [PR #197](https://github.com/mcollina/async-cache-dedupe/pull/197) | `9d7bcdbf8678` | `a469e2a94482` | yes | 11 | 23.9s | 3 | yes (3× fail / 3× pass) | 0 |
-| `p-queue` | aborting a queued task — [issue #241](https://github.com/sindresorhus/p-queue/issues/241) / [PR #241](https://github.com/sindresorhus/p-queue/pull/241) | `3bd13ea130b1` | `a64b31663680` | yes | 5 | 31.6s | 3 | yes (3× fail / 3× pass) | 0 |
-| `fastq` | abort corrupts the running count — [PR #107](https://github.com/mcollina/fastq/pull/107) | `be305967511b` | `87b02edd259a` | yes | 5 | 22.7s | 4 | yes (3× fail / 3× pass) | 0 |
-| `quick-lru` | per-call `maxAge` treated as an absolute expiry — [PR #36](https://github.com/sindresorhus/quick-lru/pull/36) | `6ee4b6e9a739` | `6a9c875c93ae` | yes | 4 | 9.1s | 1 | yes (3× fail / 3× pass) | 0 |
-| `p-limit` (healthy) | latest `main` — no known bug | — | `a8a6fbec4e0e` | no | — | 17.2s | — | — | 0 (healthy) |
-| `p-timeout` (healthy) | latest `main` — no known bug | — | `4a2445f4e9b7` | no | — | 15.7s | — | — | 0 (healthy) |
+| `async-cache-dedupe` | stale refresh dedupe — [issue #164](https://github.com/mcollina/async-cache-dedupe/issues/164) / [PR #197](https://github.com/mcollina/async-cache-dedupe/pull/197) | `9d7bcdbf8678` | `a469e2a94482` | yes | 11 | 24.2s | 3 | yes (3× fail / 3× pass) | 0 |
+| `p-queue` | aborting a queued task — [issue #241](https://github.com/sindresorhus/p-queue/issues/241) / [PR #241](https://github.com/sindresorhus/p-queue/pull/241) | `3bd13ea130b1` | `a64b31663680` | yes | 5 | 31.7s | 3 | yes (3× fail / 3× pass) | 0 |
+| `fastq` | abort corrupts the running count — [PR #107](https://github.com/mcollina/fastq/pull/107) | `be305967511b` | `87b02edd259a` | yes | 5 | 23.0s | 4 | yes (3× fail / 3× pass) | 0 |
+| `quick-lru` | per-call `maxAge` treated as an absolute expiry — [PR #36](https://github.com/sindresorhus/quick-lru/pull/36) | `6ee4b6e9a739` | `6a9c875c93ae` | yes | 4 | 8.9s | 1 | yes (3× fail / 3× pass) | 0 |
+| `p-limit` (healthy) | latest `main` — no known bug | — | `a8a6fbec4e0e` | no | — | 17.0s | — | — | 0 (healthy) |
+| `p-timeout` (healthy) | latest `main` — no known bug | — | `4a2445f4e9b7` | no | — | 15.1s | — | — | 0 (healthy) |
 
 - **4 / 4 buggy revisions:** the real historical bug was discovered, confirmed three times, minimized,
   emitted as a `node:test` file, and qualified (fails on the buggy checkout, passes on the fixed one).
