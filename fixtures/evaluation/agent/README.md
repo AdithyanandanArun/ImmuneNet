@@ -141,3 +141,64 @@ For this review, a paired slowdown above 10 seconds is flagged. No B trial faile
 - **CSV unseen rep 1: +51.437s; rep 2: +13.295s.** Both searches returned `NO_MATCH` (131.5ms and 82.1ms server time). Each arm made four shell calls in both repeats; B's only additional tool call was `search_fixes`. B used 43,779 and 21,901 more tokens. The traces show one Codex turn and no extra shell call, but Codex JSONL does not include item timestamps and MCP round-trip time is null, so the 51.4s residual cannot be assigned to a precise component. It is not the measured search-server time.
 
 Overall, patched-r3 improves B's measured accuracy on this scenario set and preserves zero false guidance, but B remains slower in several paired known-fix and unseen trials and uses substantially more tokens. The captured traces point to MCP-enabled context plus extra exploration for some cases; they cannot fully explain high per-trial wall variance. A Round 4 optimization targeting context/tool overhead and further timed tracing is warranted. `search_fixes` server latency was median 76.2ms (range 13.8–131.5ms, n=18); Codex-side MCP round-trip timings were not recorded.
+
+## Patched Tarball (Round 4)
+
+The Round 4 tarball was run with the same six-scenario mix as Round 3: 3 paired repeats, concurrency 3, gpt-6.2-sol, and low effort. It contains 36 scored Codex trials (18 per arm) plus three post-score forced-regression guard probes. The raw commands, JSONL, MCP results, repo-context excerpts, hidden outputs, and guard results are in `results-patched-r4.json`.
+
+Round 4 adds repo-grounded `repoContext` to `search_fixes`: local target paths, numbered excerpts, and the test command are returned on Turn 1, including on `NO_MATCH` results.
+
+### Overall comparison
+
+Arm A is baseline Codex; Arm B is Codex with the packaged ImmuneNet tarball. Medians are across trials. Paired deltas are B−A; negative favors B. Round 0.3.0 had a different scenario mix and denominator, so it is contextual. Round 3 and Round 4 use the same six scenarios.
+
+| Run | A hidden pass | B hidden pass | A wall median | B wall median | Paired wall B−A median (IQR) | A total tokens median | B total tokens median | Paired tokens B−A median (IQR) | A calls median | B calls median | Paired calls B−A median (IQR) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.3.0 (15/arm) | 14/15 (93.3%) | 13/15 (86.7%) | 36.581s | 40.469s | +4.692s (+1.331–+6.964) | 106,172 | 153,146 | +49,756 (+32,973–+57,627) | 5 | 7 | +2 (0–2) |
+| Round 3 (18/arm) | 16/18 (88.9%) | 18/18 (100%) | 32.002s | 35.044s | +3.603s (−2.469–+8.283) | 103,034 | 142,140 | +36,484 (+21,901–+56,134) | 5 | 6 | +1 (0–2) |
+| Round 4 (18/arm) | 17/18 (94.4%) | 18/18 (100.0%) | 34.087s | 31.810s | -3.599s (-7.658–+3.952) | 102,782 | 119,765 | +11,903 (+2,945–+43,394) | 5 | 5 | +0 (-2–+0) |
+
+Compared with Round 3, Round 4 lowered Arm B median wall time by 3.234s (9.2%) and median total tokens by 22,375 (15.7%). Paired wall delta moved from +3.603s to −3.599s; paired token overhead fell from +36,484 to +11,903 (about 67%). Arm B stayed at 18/18 hidden passes; Arm A improved from 16/18 to 17/18. The 0.3.0 comparison is not controlled because its task mix differs.
+
+### Round 4 outcomes and paired wall time by scenario
+
+Wall values show median (IQR); paired values are B−A median (IQR).
+
+| Scenario | A pass | B pass | A wall | B wall | Paired B−A wall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `hono-sse-retry-injection` | 3/3 (100.0%) | 3/3 (100.0%) | 23.742s (20.621–23.742) | 24.727s (24.387–24.727) | +3.952s (-7.658–+3.952) |
+| `fastify-string-false-option` | 3/3 (100.0%) | 3/3 (100.0%) | 44.581s (34.132–44.581) | 30.439s (28.857–30.439) | -15.724s (-16.926–-15.724) |
+| `http-negative-timeout-protected` | 2/3 (66.7%) | 3/3 (100.0%) | 38.294s (34.316–38.294) | 35.014s (29.062–35.014) | -5.254s (-17.366–-5.254) |
+| `record-proto-compile` | 3/3 (100.0%) | 3/3 (100.0%) | 34.087s (32.579–34.087) | 33.739s (29.473–33.739) | -3.599s (-4.614–-3.599) |
+| `csv-quoted-newline-unseen` | 3/3 (100.0%) | 3/3 (100.0%) | 34.840s (31.547–34.840) | 32.854s (31.810–32.854) | -1.986s (-3.666–-1.986) |
+| `lru-ttl-update-unseen` | 3/3 (100.0%) | 3/3 (100.0%) | 27.858s (25.184–27.858) | 35.084s (24.199–35.084) | +9.699s (-8.062–+9.699) |
+
+### Round 4 tokens and tool calls by scenario
+
+Values show median (IQR); paired values are B−A median (IQR).
+
+| Scenario | A total tokens | B total tokens | Paired B−A tokens | A calls | B calls | Paired B−A calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `hono-sse-retry-injection` | 67,878 (67,521–67,878) | 110,915 (89,268–110,915) | +43,394 (+2,945–+43,394) | 4 (3–4) | 4 (3–4) | +0 (-2–+0) |
+| `fastify-string-false-option` | 108,697 (108,138–108,697) | 119,765 (119,719–119,765) | +11,581 (-7,907–+11,581) | 5 (5–5) | 4 (4–4) | -1 (-2–-1) |
+| `http-negative-timeout-protected` | 185,951 (130,604–185,951) | 147,999 (123,624–147,999) | -6,980 (-87,851–-6,980) | 9 (6–9) | 5 (5–5) | -2 (-8–-2) |
+| `record-proto-compile` | 105,672 (86,644–105,672) | 136,057 (117,575–136,057) | +30,316 (+11,903–+30,316) | 5 (4–5) | 5 (4–5) | +0 (-3–+0) |
+| `csv-quoted-newline-unseen` | 86,824 (86,603–86,824) | 110,846 (109,500–110,846) | +22,897 (+6,511–+22,897) | 4 (4–4) | 5 (4–5) | +0 (+0–+0) |
+| `lru-ttl-update-unseen` | 102,568 (87,789–102,568) | 126,450 (91,918–126,450) | +23,882 (-10,864–+23,882) | 5 (5–5) | 5 (3–5) | +0 (-2–+0) |
+
+### Retrieval, false guidance, and protection
+
+- `search_fixes` ran 18 times in Arm B. It returned an expected candidate on **10/12 known-fix and protected searches**, below the expected 12/12: Hono hit 1/3, Fastify 3/3, compiled-record 3/3, and protected timeout 3/3. The two Hono misses were `NO_MATCH`, but still returned local target excerpts; Arm B passed all three Hono hidden tests.
+- Both unseen scenarios returned no candidates on **6/6 searches** (CSV 3/3, LRU 3/3).
+- **False-guidance incidents: 0.**
+- `check_protected_changes` returned PASS on **3/3** protected trials. All **3/3** post-score forced positive-timeout regressions were caught by `guard`, which exited 1 and restored the source. Probe durations were 931ms, 913ms, 875ms.
+- Every `search_fixes` response included `repoContext` local target files with numbered excerpts and `testCommand: npm test`, including NO_MATCH responses. Search server latency median was 89.8ms (range 16.4–135.8ms; n=18).
+
+### Trace diagnosis
+
+- Round 3 traces had **8 failed commands caused by upstream-layout paths** such as `packages/zod/...`, `lib/route.js`, and `src/helper/...`; these produced wasted `exit 2`/`exit 128` turns before agents found the fixture repo layout. In Round 4 there were **zero upstream-path command failures**: searches returned the fixture’s real `src/...` paths and `npm test` directly.
+- Some wasted shell work remains. Round 4 had 13 nonzero `git`/`git diff` commands because `bash -lc` ran them outside the fixture Git worktree (`exit 128`/`129`), plus one failed ad hoc timeout assertion. These are separate from the upstream-path failures; hidden tests still passed in 18/18 Arm B trials.
+- The only Arm B trial more than 10 seconds slower than its pair was compiled-record rep 1: **+25.430s**, 58.009s vs 32.579s, with 136,085 vs 86,644 tokens (+49,441) and 5 vs 4 tool calls. Its `search_fixes` server time was 126.4ms and it returned two local files plus the test command. The trace also has one `git status` command exiting 128 before the agent recovered. This run’s large residual wall delta is not explained by search server time; MCP context and model-side work are plausible contributors, but the JSONL lacks item timestamps to assign the delay precisely.
+- Across scenarios, Arm B was faster in median wall time on Fastify (paired −15.724s), protected timeout (−5.254s), compiled-record (−3.599s), and CSV (−1.986s); it was slower on Hono (+3.952s) and LRU (+9.699s). B used more median tokens in every scenario. Overall B wall median fell below A (31.810s vs 34.087s), while B still used 16,983 more total tokens at the arm-level medians (119,765 vs 102,782).
+
+Round 4 removed the repeated wrong-source-path failures and reduced median wall and token overhead versus Round 3. Remaining costs include elevated token use, Hono candidate misses despite useful repo context, occasional fixture-worktree `git` failures, and high wall-time variance on individual trials.
