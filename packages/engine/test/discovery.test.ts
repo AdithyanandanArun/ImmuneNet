@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { exploreScenario, mechanismSignature, violationSignature } from "../src/index.ts";
+import { exploreScenario, mechanismSignature, minimizeScheduleStable, violationSignature, type Schedule } from "../src/index.ts";
 
 const fixture = fileURLToPath(new URL("../../../fixtures/discovery/stale-cache/", import.meta.url));
 
@@ -34,6 +34,7 @@ test("discovers, minimizes, emits and qualifies distinct failure variants from a
       assert.ok(item.minimized.events.length <= item.schedule.events.length);
       assert.ok(item.minimized.events.length <= 2, "counterexamples are minimized");
       assert.equal(item.reproductions, 3);
+      assert.ok(item.foundAtRun >= 1 && item.foundAtRun <= result.runs);
       assert.equal(item.qualification?.qualified, true);
       assert.equal(item.derivative?.evidenceLevel, "independently-verified");
       assert.equal(item.derivative?.publishable, true);
@@ -76,4 +77,24 @@ test("signatures normalize numbers and mask schedule inputs", () => {
   const other = { seed: 1, events: [{ op: "load", input: "b" }] };
   assert.equal(mechanismSignature("stale value a@0 cached", schedule), mechanismSignature("stale value b@0 cached", other));
   assert.notEqual(mechanismSignature("stale value a@0 cached", schedule), mechanismSignature("load keeps failing", schedule));
+});
+
+test("minimized schedules are re-confirmed; an unstable reduction falls back to the original schedule", async () => {
+  const original: Schedule = { seed: 1, events: [{ op: "a" }, { op: "b" }, { op: "c" }] };
+  let sawReduction = false;
+  const flaky = async (candidate: Schedule) => {
+    if (candidate.events.length === original.events.length) return true;
+    if (!sawReduction) {
+      sawReduction = true;
+      return true;
+    }
+    return false;
+  };
+  const result = await minimizeScheduleStable(original, flaky, 3, 20);
+  assert.equal(result.events.length, original.events.length, "unstable minimized schedule is rejected in favour of the confirmed original");
+
+  const stable = async (candidate: Schedule) => candidate.events.length >= 1;
+  const reduced = await minimizeScheduleStable(original, stable, 3, 20);
+  assert.ok(reduced.events.length < original.events.length, "a deterministic reduction is kept");
+  assert.ok(reduced.events.length >= 1);
 });

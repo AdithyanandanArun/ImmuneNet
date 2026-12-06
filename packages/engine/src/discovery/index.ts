@@ -47,6 +47,8 @@ export type Discovery = {
   schedule: Schedule;
   minimized: Schedule;
   reproductions: number;
+  /** Number of exploration runs spent before this mechanism was first observed. */
+  foundAtRun: number;
   testFile?: string;
   qualification?: { correctedRepo: string; passes: number; runs: number; qualified: boolean };
   derivative?: DerivativeDraft;
@@ -324,6 +326,20 @@ async function minimizeSchedule(schedule: Schedule, reproduces: (candidate: Sche
   return current;
 }
 
+/**
+ * Minimize, then re-run the minimized schedule `repeats` times before trusting it (EVO-04). A deletion
+ * can leave a schedule that only sporadically violates the invariant; emitting that schedule would make
+ * the generated regression test flaky. If the reduction is not deterministic, keep the original
+ * confirmed schedule so the emitted test replays a schedule that was already stable.
+ */
+export async function minimizeScheduleStable(schedule: Schedule, reproduces: (candidate: Schedule) => Promise<boolean>, repeats: number, maxChecks = 60): Promise<Schedule> {
+  const minimized = await minimizeSchedule(schedule, reproduces, maxChecks);
+  if (scheduleDigest(minimized) === scheduleDigest(schedule)) return minimized;
+  let stable = 0;
+  for (let repeat = 0; repeat < repeats; repeat++) if (await reproduces(clone(minimized))) stable++;
+  return stable === repeats ? minimized : clone(schedule);
+}
+
 function familiesFor(operators: OperatorKind[]) {
   return [...new Set(operators.map(kind => OPERATOR_FAMILY[kind]).filter(family => family !== "input"))];
 }
@@ -452,10 +468,10 @@ export async function exploreScenario(options: ExploreOptions): Promise<ExploreR
         const result = await run(candidate, repo, scenario, false);
         return result.status === "violation" && violationSignature(result.violation!) === signature;
       };
-      const minimized = confirmed && options.minimize !== false ? await minimizeSchedule(child, reproduces) : child;
+      const minimized = confirmed && options.minimize !== false ? await minimizeScheduleStable(child, reproduces, limits.repeats) : child;
       discoveries.set(signature, {
         signature, violation: outcome.violation!, status: known ? "known" : confirmed ? "confirmed" : "unconfirmed",
-        operators: [...new Set(lineage)], families: familiesFor(lineage), schedule: child, minimized, reproductions,
+        operators: [...new Set(lineage)], families: familiesFor(lineage), schedule: child, minimized, reproductions, foundAtRun: runs,
       });
     }
 
