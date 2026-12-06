@@ -134,3 +134,41 @@ test("default MCP tool schema stays under 4,800 JSON characters", async () => {
     await client.close();
   }
 });
+
+test("search_fixes grounds local targetFiles and testCommand from repoPath on hits and misses", async () => {
+  const { searchOffline, closeOfflineSearch } = await import("../src/offline-search-tool.ts");
+  const prevDb = process.env.IMMUNENET_FIX_DB;
+  process.env.IMMUNENET_FIX_DB = join(indexDirectory, "grounded.sqlite");
+  try {
+    const honoRepo = fileURLToPath(new URL("../../../fixtures/bench/hono-sse-retry-injection/repo", import.meta.url));
+    const hit = (await searchOffline({ symptom: "SSE retry field allows CR or LF line injection", repoPath: honoRepo })).structuredContent as {
+      status: string;
+      action: string;
+      candidates: Array<{ id: string }>;
+      repoContext?: { targetFiles: Array<{ path: string; excerpt: string }>; testCommand?: string; note?: string };
+    };
+    assert.equal(hit.status, "CANDIDATES");
+    assert.equal(hit.action, "APPLY_AND_VERIFY");
+    assert.equal(hit.candidates.length, 1);
+    assert.ok(hit.repoContext?.targetFiles.some(f => f.path === "src/sse.js" && f.excerpt.includes("retry")));
+    assert.equal(hit.repoContext?.testCommand, "npm test");
+    assert.match(hit.repoContext?.note ?? "", /ignore upstream/i);
+
+    const csvRepo = fileURLToPath(new URL("../../../fixtures/bench/csv-quoted-newline/repo", import.meta.url));
+    const miss = (await searchOffline({ symptom: "CSV reader splits quoted cell with embedded newline into broken rows", repoPath: csvRepo })).structuredContent as {
+      status: string;
+      action: string;
+      candidates: unknown[];
+      repoContext?: { targetFiles: Array<{ path: string; excerpt: string }>; testCommand?: string };
+    };
+    assert.equal(miss.status, "NO_MATCH");
+    assert.equal(miss.action, "CONTINUE_WITHOUT_IMMUNENET");
+    assert.equal(miss.candidates.length, 0);
+    assert.ok(miss.repoContext?.targetFiles.some(f => f.path === "src/parser.js" && f.excerpt.includes("parseCsv")));
+    assert.equal(miss.repoContext?.testCommand, "npm test");
+  } finally {
+    closeOfflineSearch();
+    if (prevDb === undefined) delete process.env.IMMUNENET_FIX_DB;
+    else process.env.IMMUNENET_FIX_DB = prevDb;
+  }
+});

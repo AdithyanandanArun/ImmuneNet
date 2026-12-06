@@ -23,6 +23,7 @@ import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixTex
 import { FixRouter } from "./fix-routing.ts";
 import { buildImmunityGraph, neighborhood, readDiscoveries, summarizeFamilies } from "./immunity-graph.ts";
 import { readPropagationState } from "./propagation.ts";
+import { locateRepoContext } from "./repo-locator.ts";
 
 export const fixInstructions = [
   "For ordinary bugs, call search_fixes once with symptom and repoPath; adapt and verify a match. Do not call save_fix or report_fix_outcome when reuse succeeds; after NO_MATCH, save only a non-obvious reusable root cause.",
@@ -383,14 +384,16 @@ export function registerFixTools(server: McpServer) {
           };
         });
         const timing = { ...matches.search.timing, totalMs: performance.now() - started, syncMs, storeMs };
-        return result({ ...matches, status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? high ? "APPLY_AND_VERIFY" : "REVIEW_CANDIDATES" : "CONTINUE_WITHOUT_IMMUNENET", candidates: compact, search: { ...matches.search, timing } });
+        const repoContext = locateRepoContext(rawQuery.repoPath, [query.symptom, query.context, query.rootCause, compact[0]?.title, compact[0]?.rootCause].filter(Boolean).join(" "), { hasCandidates: compact.length > 0 });
+        return result({ ...matches, status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? high ? "APPLY_AND_VERIFY" : "REVIEW_CANDIDATES" : "CONTINUE_WITHOUT_IMMUNENET", candidates: compact, ...(repoContext ? { repoContext } : {}), search: { ...matches.search, timing } });
       } catch (error) {
         if (error instanceof ConfigurationError) {
           if (process.env.IMMUNENET_FIX_DB || syncConfig || process.env.IMMUNENET_BUNDLED_COMMUNITY === "0") {
             return result({ status: "SEARCH_UNAVAILABLE", code: "SIE_CONFIGURATION_REQUIRED" }, true);
           }
           const offline = await searchSavedFixesOffline(query, fixes, storeHandle.lexical([query.symptom, query.context, query.rootCause].filter(Boolean).join(" ")));
-          const candidates = offline.candidates.map(candidate => {
+          const selected = offline.action === "APPLY_AND_VERIFY" ? offline.candidates.slice(0, 1) : offline.candidates;
+          const candidates = selected.map(candidate => {
             const enriched = enrichCandidate(candidate, rawQuery.repoPath);
             return {
               id: enriched.id, title: enriched.title, symptom: enriched.symptom,
@@ -401,7 +404,8 @@ export function registerFixTools(server: McpServer) {
               ...(enriched.repoProtection ? { repoProtection: enriched.repoProtection } : {}),
             };
           });
-          return result({ ...offline, candidates, status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? offline.action : "CONTINUE_WITHOUT_IMMUNENET", search: { ...offline.search, timing: { ...offline.search.timing, totalMs: performance.now() - started, syncMs, storeMs } } });
+          const repoContext = locateRepoContext(rawQuery.repoPath, [query.symptom, query.context, query.rootCause, candidates[0]?.title, candidates[0]?.rootCause].filter(Boolean).join(" "), { hasCandidates: candidates.length > 0 });
+          return result({ ...offline, candidates, ...(repoContext ? { repoContext } : {}), status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? offline.action : "CONTINUE_WITHOUT_IMMUNENET", search: { ...offline.search, timing: { ...offline.search.timing, totalMs: performance.now() - started, syncMs, storeMs } } });
         }
         const code = error instanceof ConfigurationError ? "SIE_CONFIGURATION_REQUIRED" : "SIE_SEARCH_FAILED";
         return result({ status: "SEARCH_UNAVAILABLE", code, ...(error instanceof ProviderError ? { reason: error.kind } : {}) }, true);

@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
-export const fixInstructions = "For bugs, call search_fixes once with symptom and repoPath. Apply and verify APPLY_AND_VERIFY; after NO_MATCH, solve normally and use save_fix only for novel reusable root causes.";
+export const fixInstructions = "For bugs, call search_fixes once with symptom and repoPath. Use returned repoContext.targetFiles (ignore upstream paths from other repos): on APPLY_AND_VERIFY, edit targetFiles directly and run tests without calling save_fix; on NO_MATCH, solve normally and call save_fix only for novel reusable root causes.";
 
 type ToolHandler = (input: Record<string, unknown>) => any;
 type ToolDefinition = { inputSchema: z.ZodType; handler: ToolHandler };
@@ -54,7 +54,7 @@ export function registerFixTools(server: McpServer) {
   let closed = false;
   for (const [name, inputSchema] of Object.entries(tools)) {
     server.registerTool(name, {
-      description: name === "search_fixes" ? "Find saved fixes for bug symptoms."
+      description: name === "search_fixes" ? "Find saved fixes and local target files for a bug."
         : name === "save_fix" ? "Save a novel verified reusable fix."
         : name === "list_fixes" ? "List saved fixes for review."
         : name === "report_fix_outcome" ? "Report outcomes for a saved fix."
@@ -71,7 +71,7 @@ export function registerFixTools(server: McpServer) {
       if (closed) return result({ code: "SERVER_CLOSED" }, true);
       if (name === "search_fixes" && !process.env.IMMUNENET_FIX_DB && !process.env.IMMUNENET_API_URL && !process.env.IMMUNENET_API_TOKEN && !process.env.SIE_BASE_URL && !process.env.SIE_API_KEY && process.env.IMMUNENET_BUNDLED_COMMUNITY !== "0") {
         const { searchOffline } = await import("./offline-search-tool.ts");
-        return searchOffline(input as { symptom?: string; rawError?: string; context?: string; rootCause?: string });
+        return searchOffline(input as { symptom?: string; rawError?: string; context?: string; rootCause?: string; repoPath?: string });
       }
       const { definitions } = await loadImplementations();
       const implementation = definitions.get(name);

@@ -41,8 +41,9 @@ const GUIDANCE = [
   "## ImmuneNet fix memory",
   "",
   "On a bug task, call `search_fixes` once with a crisp symptom and `repoPath`.",
-  "For `APPLY_AND_VERIFY`, adapt the resolution and verify locally; skip exploration and do not save or report success.",
-  "For `NO_MATCH`, solve normally. Use `save_fix` only for novel reusable root causes, not trivial or local fixes.",
+  "`search_fixes` also returns matching `repoContext.targetFiles` and `testCommand` from this repo—edit those local files directly and ignore upstream file paths mentioned in a fix.",
+  "For `APPLY_AND_VERIFY`, apply the resolution directly to the local files and run the test suite; skip extra exploration and do not call `save_fix` or `report_fix_outcome` on success.",
+  "For `NO_MATCH`, use `repoContext.targetFiles` to solve normally. Call `save_fix` only for novel reusable root causes, not trivial or local fixes.",
   "Omit secrets, credentials, raw logs, and unrelated work. If search is unavailable, continue normally and say so.",
 ].join("\n");
 const MARKDOWN_BLOCK = [BEGIN, GUIDANCE, END].join("\n");
