@@ -54,6 +54,9 @@ function reply(response: ServerResponse, status: number, body: unknown) {
   if (!response.hasHeader("cache-control")) response.setHeader("cache-control", "no-cache");
   response.writeHead(status, { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff" }).end(JSON.stringify(body));
 }
+function matchesEtag(header: string | string[] | undefined, etag: string) {
+  return (Array.isArray(header) ? header.join(",") : header ?? "").split(",").some((value) => value.trim() === "*" || value.trim() === etag || value.trim() === `W/${etag}`);
+}
 function fail(status: number, code: string, message: string): never { throw new HttpError(status, code, message); }
 function object(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input)) fail(422, "INVALID_INPUT", "Expected a JSON object");
@@ -313,7 +316,16 @@ const server = createServer(async (request, response) => {
       if (pathname === "/api/v1/vaccines") return reply(response, 200, await registry.explore(searchParams));
       if (pathname === "/api/v1/community/fixes") {
         response.setHeader("cache-control", "public, max-age=30");
-        return reply(response, 200, await listAllCommunityFixes(pool, searchParams));
+        const started = performance.now();
+        const body = await listAllCommunityFixes(pool, searchParams);
+        const dbMs = performance.now() - started;
+        dbLatency(pathname, dbMs);
+        const etag = `"${digestJson(body)}"`;
+        const unchanged = matchesEtag(request.headers["if-none-match"], etag);
+        response.setHeader("etag", etag);
+        response.setHeader("server-timing", `auth;dur=0, db;dur=${dbMs.toFixed(1)}, sie;dur=0, cache;desc=${unchanged ? "hit" : "miss"}, total;dur=${(performance.now() - started).toFixed(1)}`);
+        if (unchanged) return response.writeHead(304).end();
+        return reply(response, 200, body);
       }
       if (pathname === "/api/v1/changes") return reply(response, 200, await registry.changes(searchParams));
       if (pathname === "/api/v1/fixes") {
@@ -328,14 +340,26 @@ const server = createServer(async (request, response) => {
         if (searchParams.get("transfers") === "1" && !feed.hasMore) Object.assign(feed, { transfers: (await readTransferReports(pool, actor.orgId, actor.userId)).items });
         const dbMs = performance.now() - dbStartedAt;
         dbLatency("/api/v1/fixes", dbMs);
-        response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, total;dur=${(performance.now() - totalStartedAt).toFixed(1)}`);
+        const etag = `"${digestJson(feed)}"`;
+        const unchanged = matchesEtag(request.headers["if-none-match"], etag);
+        response.setHeader("etag", etag);
+        response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, sie;dur=0, cache;desc=${unchanged ? "hit" : "miss"}, total;dur=${(performance.now() - totalStartedAt).toFixed(1)}`);
+        if (unchanged) return response.writeHead(304, { "cache-control": "no-store" }).end();
         return reply(response, 200, feed);
       }
       if (pathname === "/api/v1/fixes/transfers") {
         if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+        const started = performance.now();
+        const authStarted = performance.now();
         const actor = await authenticate(request, "fixes:read");
+        const authMs = performance.now() - authStarted;
+        const dbStarted = performance.now();
+        const body = await readTransferReports(pool, actor.orgId, actor.userId);
+        const dbMs = performance.now() - dbStarted;
+        dbLatency(pathname, dbMs);
+        response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, sie;dur=0, cache;desc=miss, total;dur=${(performance.now() - started).toFixed(1)}`);
         response.setHeader("cache-control", "no-store");
-        return reply(response, 200, await readTransferReports(pool, actor.orgId, actor.userId));
+        return reply(response, 200, body);
       }
       const explorationRead = /^\/api\/v1\/exploration\/([^/]+)$/.exec(pathname);
       if (explorationRead?.[1]) {
@@ -395,13 +419,21 @@ const server = createServer(async (request, response) => {
       }
       const dbMs = performance.now() - dbStartedAt;
       dbLatency("/api/v1/fixes", dbMs);
-      response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, total;dur=${(performance.now() - totalStartedAt).toFixed(1)}`);
+      response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, sie;dur=0, cache;desc=miss, total;dur=${(performance.now() - totalStartedAt).toFixed(1)}`);
       return reply(response, result.duplicate ? 200 : 201, { eventId: event.eventId, sequence: result.sequence, duplicate: result.duplicate });
     }
     if (pathname === "/api/v1/fixes/transfers") {
       if (!fixSyncEnabled) return reply(response, 503, { code: "FIX_SYNC_DISABLED", message: "This API instance does not serve fix sync" });
+      const started = performance.now();
+      const authStarted = performance.now();
       const actor = await authenticate(request, "fixes:write");
-      const recorded = await recordTransferReport(pool, actor.orgId, actor.userId, await jsonBody(request));
+      const authMs = performance.now() - authStarted;
+      const body = await jsonBody(request);
+      const dbStarted = performance.now();
+      const recorded = await recordTransferReport(pool, actor.orgId, actor.userId, body);
+      const dbMs = performance.now() - dbStarted;
+      dbLatency(pathname, dbMs);
+      response.setHeader("server-timing", `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, sie;dur=0, cache;desc=miss, total;dur=${(performance.now() - started).toFixed(1)}`);
       response.setHeader("cache-control", "no-store");
       return reply(response, recorded.duplicate ? 200 : 201, recorded);
     }
@@ -431,6 +463,10 @@ const server = createServer(async (request, response) => {
     const result = await postWithIdempotency(actor, key, requestDigest, (client) => writeRoute(pathname, body, actor, client, ifMatch, key));
     return reply(response, result.status, result.body);
   } catch (cause) {
+    if (/^\/api\/v1\/(?:sie\/|fixes(?:\/|$)|community\/)/.test(route) && !response.hasHeader("server-timing")) {
+      response.setHeader("server-timing", `auth;dur=0, db;dur=0, sie;dur=0, cache;desc=bypass, total;dur=${(Date.now() - requestStarted).toFixed(1)}`);
+      if (route.startsWith("/api/v1/sie/")) response.setHeader("x-immunenet-cache", "BYPASS");
+    }
     if (cause instanceof HttpError || cause instanceof FixSyncError || cause instanceof AuthError) return reply(response, cause.status, { code: cause.code, message: cause.message });
     if (cause instanceof RegistryInputError || cause instanceof URIError) return reply(response, 422, { code: "INVALID_INPUT", message: "The registry request contains an invalid parameter" });
     const code = (cause as { code?: string })?.code;

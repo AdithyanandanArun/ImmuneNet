@@ -2,7 +2,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 const started = Date.now();
 const counts = new Map<string, number>();
+const latencySamples = new Map<string, number[]>();
 function inc(key: string) { counts.set(key, (counts.get(key) ?? 0) + 1); }
+function recordLatency(route: string, durationMs: number) {
+  const values = latencySamples.get(route) ?? [];
+  values.push(durationMs);
+  if (values.length > 2048) values.shift();
+  latencySamples.set(route, values);
+}
 export function normalizeRoute(path: string) {
   const communityRoute = /^\/api\/v1\/community\/(fixes|import)(?:\/.*)?$/.exec(path);
   if (communityRoute) return `/api/v1/community/${communityRoute[1]}`;
@@ -17,6 +24,7 @@ export function normalizeRoute(path: string) {
 }
 export function recordRequest(request: IncomingMessage, response: ServerResponse, durationMs: number, route: string, requestId: string) {
   const method = request.method ?? "GET", status = response.statusCode;
+  recordLatency(route, durationMs);
   inc(`http|${method}|${route}|${status}`); inc(`duration|${route}|count`);
   counts.set(`duration|${route}|sum`, (counts.get(`duration|${route}|sum`) ?? 0) + durationMs);
   if (process.env.IMMUNENET_QUIET_LOGS !== "1") console.log(JSON.stringify({ ts: new Date().toISOString(), level: status >= 500 ? "error" : "info", service: "immunenet-api", requestId, method, route, status, durationMs }));
@@ -48,6 +56,13 @@ export function metrics() {
     if (type === "db_latency" && b === "sum") lines.push(`immunenet_db_duration_ms_sum{route="${a}"} ${value}`);
     if (type === "db_latency" && b === "count") lines.push(`immunenet_db_duration_ms_count{route="${a}"} ${value}`);
     if (type === "auth") lines.push(`immunenet_auth_events_total{event="${a}"} ${value}`);
+  }
+  lines.push("# TYPE immunenet_http_request_latency_ms gauge");
+  for (const [route, samples] of latencySamples) {
+    const sorted = [...samples].sort((a, b) => a - b);
+    const percentile = (p: number) => sorted[Math.max(0, Math.ceil(sorted.length * p) - 1)] ?? 0;
+    lines.push(`immunenet_http_request_latency_ms{route="${route}",quantile="0.5"} ${percentile(0.5)}`);
+    lines.push(`immunenet_http_request_latency_ms{route="${route}",quantile="0.95"} ${percentile(0.95)}`);
   }
   lines.push(`immunenet_process_uptime_seconds ${(Date.now() - started) / 1000}`);
   return lines.join("\n") + "\n";
