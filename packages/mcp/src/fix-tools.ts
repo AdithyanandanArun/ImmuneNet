@@ -644,7 +644,6 @@ export function registerFixTools(server: McpServer) {
           });
         }
       }
-      if (repairId) removeSnapshot(repo, repairId);
       // NET-03: an isolated, test-guarded PASS is independent evidence that the fix helped. The outcome id is
       // derived from the fix, repository and verified output so retries never double count.
       let outcomeReported: string | undefined;

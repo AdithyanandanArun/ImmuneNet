@@ -106,6 +106,12 @@ test("prepare → verify → protect → guard → rollback loop over MCP stdio"
     const withRejection = await call("search_fixes", { symptom: "Concurrent cache loads for the same key run the fetcher twice instead of sharing one in-flight request.", repoPath: repo });
     assert.deepEqual(withRejection.candidates[0].transferRejections, { missing_prerequisite: 1 });
     assert.deepEqual(withRejection.candidates[0].outcomes, { helped: 1, failed: 0 });
+
+    // A passing verification must retain the explicit rollback option until the user uses it.
+    const verifiedSnapshot = await call("prepare_repair", { fixId, repoPath: repo, targetFiles: ["src/cache.mjs"] });
+    const verified = await call("verify_repair", { repoPath: repo, repairId: verifiedSnapshot.repairId, command, testPaths: ["test/cache.test.mjs"] });
+    assert.equal(verified.status, "PASS");
+    assert.equal((await call("rollback_repair", { repoPath: repo, repairId: verifiedSnapshot.repairId })).status, "ROLLED_BACK");
     const invalidReason = await client.callTool({ name: "report_fix_outcome", arguments: { id: fixId, outcome: "failed", reason: "missing_prerequisite" } });
     assert.equal(invalidReason.isError, true);
 

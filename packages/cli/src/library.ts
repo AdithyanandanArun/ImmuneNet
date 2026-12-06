@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { qualifyByReplay, type ReplayQualification, type ReplaySandbox } from "@immunenet/ingest";
@@ -51,9 +52,12 @@ export function libraryStats(items: readonly LibraryItem[], qualifications: Qual
 }
 
 export async function runLibraryCommand(args: string[]): Promise<number> {
+  const bundledLibrary = fileURLToPath(new URL("../data/community-fixes.json", import.meta.url));
+  const workspaceLibrary = fileURLToPath(new URL("../../../data/community-fixes.json", import.meta.url));
+  const defaultLibrary = existsSync(bundledLibrary) ? bundledLibrary : workspaceLibrary;
   const [action, ...rest] = args;
   const { values } = parseArgs({ args: rest, options: {
-    library: { type: "string", default: "data/community-fixes.json" }, out: { type: "string", default: "data/library-qualification.json" },
+    library: { type: "string", default: defaultLibrary }, out: { type: "string", default: "data/library-qualification.json" },
     id: { type: "string", multiple: true }, all: { type: "boolean" }, limit: { type: "string" }, sandbox: { type: "string", default: "docker" },
     image: { type: "string" }, repeats: { type: "string" }, "cache-dir": { type: "string" }, retry: { type: "boolean" }, json: { type: "boolean" },
   } });
