@@ -36,6 +36,7 @@ export interface ImmunityEntryV2 {
 
 export interface ImmunityLockV2 {
   schema_version: 2;
+  signature?: import("./lock-signing.ts").LockSignature;
   vaccines: ImmunityEntryV2[];
   registry?: { origin: string; publicKey: string };
 }

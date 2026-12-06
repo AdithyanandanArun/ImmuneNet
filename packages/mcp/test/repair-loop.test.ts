@@ -7,7 +7,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { runGuard } from "../src/repo-immunity.ts";
+import { createLocalSigningKey, runGuard, saveTrustedPublicKey } from "../src/repo-immunity.ts";
+import { signImmunityLock, verifyImmunityLockSignature } from "@immunenet/engine";
 
 const buggy = `const inflight = new Map();
 export async function load(key, fetcher) {
@@ -47,12 +48,17 @@ function makeRepo() {
 
 test("prepare → verify → protect → guard → rollback loop over MCP stdio", async () => {
   const home = mkdtempSync(join(tmpdir(), "immunenet-repair-home-"));
+  const previousConfigDir = process.env.IMMUNENET_CONFIG_DIR;
+  process.env.IMMUNENET_CONFIG_DIR = home;
   const repo = makeRepo();
+  const signingKey = createLocalSigningKey({ IMMUNENET_CONFIG_DIR: home });
+  saveTrustedPublicKey(repo, signingKey.publicKey);
+  writeFileSync(join(repo, ".immunenet/immunity.lock.json"), JSON.stringify(signImmunityLock({ schema_version: 2, vaccines: [] }, signingKey.privateKey)));
   const executable = fileURLToPath(new URL("../src/server.ts", import.meta.url));
   const client = new Client({ name: "immunenet-repair-test", version: "1.0.0" });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [executable],
-    env: { IMMUNENET_FIX_DB: join(home, "fixes.sqlite3"), SIE_BASE_URL: "", SIE_API_KEY: "", IMMUNENET_API_URL: "", IMMUNENET_API_TOKEN: "", IMMUNENET_NO_AUTH_FILE: "1", PATH: process.env.PATH ?? "" },
+    env: { IMMUNENET_CONFIG_DIR: home, IMMUNENET_FIX_DB: join(home, "fixes.sqlite3"), SIE_BASE_URL: "", SIE_API_KEY: "", IMMUNENET_API_URL: "", IMMUNENET_API_TOKEN: "", IMMUNENET_NO_AUTH_FILE: "1", PATH: process.env.PATH ?? "" },
   }));
   const call = async (name: string, args: Record<string, unknown>) =>
     (await client.callTool({ name, arguments: args })).structuredContent as Record<string, any>;
@@ -81,13 +87,14 @@ test("prepare → verify → protect → guard → rollback loop over MCP stdio"
 
     writeFileSync(join(repo, "src/cache.mjs"), fixed);
     const passing = await call("verify_repair", { repoPath: repo, repairId: prepared.repairId, command, testPaths: ["test/cache.test.mjs"] });
-    assert.equal(passing.status, "PASS");
+    assert.equal(passing.status, "PASS", JSON.stringify(passing));
     assert.equal(passing.approval, "NOT_REQUIRED");
     assert.equal(passing.protection, fixId);
     assert.deepEqual(passing.changedFiles, ["src/cache.mjs"]);
     assert.equal(passing.outcomeReported, "RECORDED", "isolated PASS is reported as independent evidence (NET-03)");
 
     const lock = JSON.parse(readFileSync(join(repo, ".immunenet/immunity.lock.json"), "utf8"));
+    assert.equal(verifyImmunityLockSignature(lock, { trustedPublicKeys: [signingKey.publicKey] }).status, "valid", "verify_repair re-signs a previously signed lock");
     assert.equal(lock.vaccines[0].state, "protected");
     assert.equal(lock.vaccines[0].fixId, fixId);
 
@@ -164,6 +171,8 @@ test("prepare → verify → protect → guard → rollback loop over MCP stdio"
     assert.ok(!existsSync(join(repo, "..", "outside.js")));
   } finally {
     await client.close();
+    if (previousConfigDir === undefined) delete process.env.IMMUNENET_CONFIG_DIR;
+    else process.env.IMMUNENET_CONFIG_DIR = previousConfigDir;
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   }

@@ -11,3 +11,4 @@ export * from "./immunity-memory.ts";
 export * from "./preemptive.ts";
 export * from "./discovery/index.ts";
 export { EXECUTOR_SOURCE } from "./discovery/executor.ts";
+export * from "./lock-signing.ts";

@@ -50,9 +50,9 @@ const help = `Usage: immunenet <command> [options]
   protect --task <text> --vaccine <path>    Suggest relevant checks from local manifests
   preflight --task <text> [--repo <path>]     Known-failure constraints for an implementation request
             [--json] [--hook]
-  guard [--repo <path>] [--base <ref>]        Re-run protections from .immunenet/immunity.lock.json
+  guard [--repo <path>] [--base <ref>] [--require-signed]        Re-run protections from .immunenet/immunity.lock.json
         [--all] [--json] [--hook]             (exit 0 pass, 1 regression, 2 inconclusive, 3 invalid)
-  immunity list|push|pull|approve|reject       Show, sync, or review this repository's immunity state
+  immunity keygen|sign|verify|list|push|pull|approve|reject       Manage signing, sync, and review this repository's immunity state
   discover --scenario <file> [--repo <path>]  Explore timing, cancellation, retry and state variations for
            [--corrected <path>] [--emit]      new failures; minimize, emit tests, qualify derivatives
            [--protect] [--save] [--coordinate] (exit 0 none, 1 discovered, 2 inconclusive)

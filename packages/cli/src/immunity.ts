@@ -6,9 +6,11 @@ import { analyzeImplementationRequest, type ImmunityEntryV2 } from "@immunenet/e
 import { configureFixSync } from "@immunenet/mcp/fix-sync";
 import { openFixStore } from "@immunenet/mcp/fix-store";
 import {
-  detectRepoLanguage, fixDatabasePath, IMMUNITY_FILE, loadImmunity, repoRelative, runGuard, saveImmunity,
+  createLocalSigningKey, detectRepoLanguage, fixDatabasePath, IMMUNITY_FILE, loadImmunity, loadTrustedPublicKeys, localSigningKeyPath,
+  repoRelative, runGuard, saveImmunity, saveTrustedPublicKey,
 } from "@immunenet/mcp/repo-immunity";
 import { digestJson } from "@immunenet/protocol";
+import { verifyImmunityLockSignature, type LockVerificationResult } from "@immunenet/engine";
 
 async function readStdin(limit = 256 * 1024): Promise<string> {
   if (process.stdin.isTTY) return "";
@@ -90,7 +92,7 @@ export async function runPreflightCommand(args: string[]): Promise<number> {
 /** PRE-04..06: independently re-run protections. Hook mode is advisory and always exits 0. */
 export async function runGuardCommand(args: string[]): Promise<number> {
   const { values } = parseArgs({ args, options: {
-    repo: { type: "string" }, base: { type: "string" }, all: { type: "boolean" }, json: { type: "boolean" }, hook: { type: "boolean" },
+    repo: { type: "string" }, base: { type: "string" }, all: { type: "boolean" }, "require-signed": { type: "boolean" }, json: { type: "boolean" }, hook: { type: "boolean" },
   } });
   if (values.hook) {
     try {
@@ -114,7 +116,7 @@ export async function runGuardCommand(args: string[]): Promise<number> {
     return 0;
   }
   const root = gitRoot(resolve(values.repo ?? "."));
-  const result = await runGuard({ repo: root, ...(values.base ? { base: values.base } : {}), ...(values.all ? { all: true } : {}) });
+  const result = await runGuard({ repo: root, ...(values.base ? { base: values.base } : {}), ...(values.all ? { all: true } : {}), ...(values["require-signed"] ? { requireSigned: true } : {}) });
   if (values.json) console.log(JSON.stringify(result));
   else if ("reason" in result && result.reason) console.error(result.reason);
   else if (!result.results.length) console.log(`No protections in ${IMMUNITY_FILE}. Verify a repair with the MCP verify_repair tool to add one.`);
@@ -140,8 +142,37 @@ function newerEvidence(a: ImmunityEntryV2 | undefined, b: ImmunityEntryV2) {
 
 export async function runImmunityCommand(args: string[]): Promise<number> {
   const [action, ...rest] = args;
-  const { values } = parseArgs({ args: rest, allowPositionals: true, options: { repo: { type: "string" }, json: { type: "boolean" } } });
+  const { values } = parseArgs({ args: rest, allowPositionals: true, options: { repo: { type: "string" }, json: { type: "boolean" }, trust: { type: "boolean" }, "require-signed": { type: "boolean" }, "no-create": { type: "boolean" } } });
   const root = gitRoot(resolve(values.repo ?? "."));
+  if (action === "keygen") {
+    const keys = createLocalSigningKey();
+    if (values.trust) saveTrustedPublicKey(root, keys.publicKey);
+    const result = { keyId: keys.keyId, publicKey: keys.publicKey, path: localSigningKeyPath(), trusted: Boolean(values.trust) };
+    console.log(values.json ? JSON.stringify(result) : `Signing key ${keys.keyId} is stored at ${result.path}${values.trust ? " and trusted by this repository" : ""}.`);
+    return 0;
+  }
+  if (action === "sign") {
+    const key = values["no-create"] ? undefined : createLocalSigningKey();
+    if (!key) throw new Error("No local signing key exists; run `immunenet immunity keygen` first or omit --no-create");
+    const lock = loadImmunity(root);
+    saveImmunity(root, lock, { sign: true });
+    const signed = loadImmunity(root);
+    const result = { status: "signed", keyId: signed.signature?.keyId ?? key.keyId, signedAt: signed.signature?.signedAt };
+    console.log(values.json ? JSON.stringify(result) : `Signed ${IMMUNITY_FILE} with ${result.keyId}.`);
+    return 0;
+  }
+  if (action === "verify") {
+    const lock = loadImmunity(root);
+    const trustedPublicKeys = loadTrustedPublicKeys(root);
+    const result = verifyImmunityLockSignature(lock, { ...(trustedPublicKeys ? { trustedPublicKeys } : {}) });
+    const status: LockVerificationResult | { status: "invalid"; reason: string } =
+      result.status === "unsigned" && values["require-signed"] ? { status: "invalid", reason: "LOCK_UNSIGNED" } : result;
+    if (values.json) console.log(JSON.stringify(status));
+    else if (status.status === "valid") console.log(`Valid ${status.keyId} signature (${status.signedAt}).`);
+    else if (status.status === "unsigned") console.log(`Unsigned ${IMMUNITY_FILE}.`);
+    else console.error(`${status.reason.startsWith("LOCK_") ? status.reason : `LOCK_SIGNATURE_INVALID: ${status.reason}`}`);
+    return status.status === "invalid" ? 3 : 0;
+  }
   if (action === "list") {
     const lock = loadImmunity(root);
     if (values.json) console.log(JSON.stringify(lock));
@@ -166,7 +197,7 @@ export async function runImmunityCommand(args: string[]): Promise<number> {
     console.log(values.json ? JSON.stringify({ digest: entry.digest, state: entry.state }) : `${entry.digest} is now ${entry.state}.`);
     return 0;
   }
-  if (action !== "push" && action !== "pull") throw new Error("Usage: immunenet immunity list|push|pull|approve|reject [--repo <path>] [--json]");
+  if (action !== "push" && action !== "pull") throw new Error("Usage: immunenet immunity keygen|sign|verify|list|push|pull|approve|reject [--repo <path>] [--json]");
   const sync = configureFixSync();
   if (!sync) throw new Error("Immunity sync requires `immunenet auth login` or IMMUNENET_API_URL/IMMUNENET_API_TOKEN");
   const url = new URL(`/api/v1/immunity/${repositoryKey(root)}`, sync.endpoint);

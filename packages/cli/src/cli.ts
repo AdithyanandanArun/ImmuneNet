@@ -20,9 +20,9 @@ async function runFastCommand(loader: () => Promise<unknown>, exportName: string
 if (args.length === 1 && args[0] === "--version") {
   const packageInfo: { version: string } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   console.log(packageInfo.version);
-} else if (args[0] === "guard" && !args.includes("--json") && !args.includes("--hook")) {
+} else if (args[0] === "guard" && !args.includes("--json") && !args.includes("--hook") && !args.includes("--require-signed")) {
   const { values } = parseArgs({ args: args.slice(1), options: {
-    repo: { type: "string" }, base: { type: "string" }, all: { type: "boolean" }, json: { type: "boolean" }, hook: { type: "boolean" },
+    repo: { type: "string" }, base: { type: "string" }, all: { type: "boolean" }, "require-signed": { type: "boolean" }, json: { type: "boolean" }, hook: { type: "boolean" },
   } });
   const path = resolve(values.repo ?? ".");
   let repo = path;

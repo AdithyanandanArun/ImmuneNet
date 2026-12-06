@@ -1,13 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  generateLockSigningKeyPair,
   hashSources,
   invalidateAffectedEntries,
   isEvidenceValid,
   recordEvidence,
+  signImmunityLock,
+  verifyImmunityLockSignature,
   type ImmunityEntryV2,
   type ImmunityLockV2,
 } from "@immunenet/engine";
@@ -93,12 +96,78 @@ export function loadImmunity(repo: string): ImmunityLockV2 {
   return lock as ImmunityLockV2;
 }
 
-export function saveImmunity(repo: string, lock: ImmunityLockV2) {
+export const TRUSTED_KEYS_FILE = join(".immunenet", "trusted-keys.json");
+
+export function immunityConfigDir(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.IMMUNENET_CONFIG_DIR?.trim();
+  if (configured) return resolve(configured);
+  return join(env.XDG_CONFIG_HOME?.trim() ? resolve(env.XDG_CONFIG_HOME) : join(resolve(env.HOME?.trim() || homedir()), ".config"), "immunenet");
+}
+
+export function localSigningKeyPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(immunityConfigDir(env), "immunity-signing-key.json");
+}
+
+export function loadLocalSigningKey(env: NodeJS.ProcessEnv = process.env): { keyId: string; publicKey: string; privateKey: string } | undefined {
+  try {
+    const value = JSON.parse(readFileSync(localSigningKeyPath(env), "utf8")) as { keyId: string; publicKey: string; privateKey: string };
+    if (typeof value.keyId !== "string" || typeof value.publicKey !== "string" || typeof value.privateKey !== "string") return undefined;
+    const publicKey = createPublicKey(createPrivateKey(value.privateKey));
+    const der = publicKey.export({ type: "spki", format: "der" });
+    if (publicKey.asymmetricKeyType !== "ed25519" || der.toString("base64") !== value.publicKey ||
+        `sha256:${createHash("sha256").update(der).digest("hex")}` !== value.keyId) return undefined;
+    return value;
+  } catch { return undefined; }
+}
+
+export function createLocalSigningKey(env: NodeJS.ProcessEnv = process.env) {
+  const path = localSigningKeyPath(env);
+  const existing = loadLocalSigningKey(env);
+  if (existing) { chmodSync(path, 0o600); return existing; }
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const keys = generateLockSigningKeyPair();
+  writeFileSync(path, `${JSON.stringify(keys, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  chmodSync(path, 0o600);
+  return keys;
+}
+
+export function loadTrustedPublicKeys(repo: string): string[] | undefined {
+  const path = join(resolve(repo), TRUSTED_KEYS_FILE);
+  if (!existsSync(path)) return undefined;
+  try {
+    const trusted = JSON.parse(readFileSync(path, "utf8")) as { schema_version?: number; publicKeys?: unknown };
+    if (trusted.schema_version !== 1 || !Array.isArray(trusted.publicKeys) || !trusted.publicKeys.every(key => typeof key === "string")) {
+      throw new Error("LOCK_SIGNATURE_INVALID: trusted-keys.json is malformed");
+    }
+    return trusted.publicKeys as string[];
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("LOCK_SIGNATURE_INVALID:")) throw error;
+    throw new Error("LOCK_SIGNATURE_INVALID: trusted-keys.json is malformed");
+  }
+}
+
+export function saveTrustedPublicKey(repo: string, publicKey: string) {
+  const path = join(resolve(repo), TRUSTED_KEYS_FILE);
+  mkdirSync(dirname(path), { recursive: true });
+  let keys = loadTrustedPublicKeys(repo) ?? [];
+  keys = [...new Set([...keys, publicKey])].sort();
+  writeFileSync(path, `${JSON.stringify({ schema_version: 1, publicKeys: keys }, null, 2)}\n`);
+}
+
+export function saveImmunity(repo: string, lock: ImmunityLockV2, options: { sign?: boolean } = {}) {
   const root = resolve(repo);
   const path = join(root, IMMUNITY_FILE);
   mkdirSync(dirname(path), { recursive: true });
   ensureIgnore(root);
-  const sorted: ImmunityLockV2 = { ...lock, vaccines: [...lock.vaccines].sort((a, b) => a.digest.localeCompare(b.digest)) };
+  let sorted: ImmunityLockV2 = { ...lock, vaccines: [...lock.vaccines].sort((a, b) => a.digest.localeCompare(b.digest)) };
+  const key = loadLocalSigningKey();
+  const trusted = existsSync(join(root, TRUSTED_KEYS_FILE)) ? loadTrustedPublicKeys(root) : undefined;
+  const canSign = Boolean(key && (!trusted?.length || trusted.includes(key.publicKey)));
+  if (options.sign && !canSign) throw new ImmunityConfigError("No trusted local immunity signing key is available");
+  if (lock.signature && !canSign) throw new ImmunityConfigError("Cannot update signed immunity lock without its trusted local signing key");
+  if (canSign && (options.sign || lock.signature || existsSync(join(root, TRUSTED_KEYS_FILE)))) {
+    sorted = signImmunityLock(sorted, key!.privateKey);
+  }
   const temporary = `${path}.${process.pid}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(sorted, null, 2)}\n`);
   renameSync(temporary, path);
@@ -264,6 +333,7 @@ export type GuardOptions = {
   digests?: string[];
   changedPaths?: string[];
   timeoutMs?: number;
+  requireSigned?: boolean;
 };
 
 /**
@@ -277,6 +347,19 @@ export async function runGuard(options: GuardOptions) {
     lock = loadImmunity(repo);
   } catch (error) {
     return { exitCode: 3 as const, reason: error instanceof Error ? error.message : "INVALID_IMMUNITY_LOCK", results: [] as GuardResult[], changedPaths: [] as string[], invalidated: [] as string[] };
+  }
+  let trustedPublicKeys: string[] | undefined;
+  try {
+    trustedPublicKeys = loadTrustedPublicKeys(repo);
+    const verification = verifyImmunityLockSignature(lock, { ...(trustedPublicKeys ? { trustedPublicKeys } : {}) });
+    if (verification.status === "invalid") {
+      return { exitCode: 3 as const, reason: `LOCK_SIGNATURE_INVALID: ${verification.reason}`, results: [] as GuardResult[], changedPaths: [] as string[], invalidated: [] as string[] };
+    }
+    if (verification.status === "unsigned" && options.requireSigned) {
+      return { exitCode: 3 as const, reason: "LOCK_UNSIGNED", results: [] as GuardResult[], changedPaths: [] as string[], invalidated: [] as string[] };
+    }
+  } catch (error) {
+    return { exitCode: 3 as const, reason: error instanceof Error ? error.message : "LOCK_SIGNATURE_INVALID", results: [] as GuardResult[], changedPaths: [] as string[], invalidated: [] as string[] };
   }
   const changedPaths = options.changedPaths ?? gitChangedPaths(repo, options.base);
   const envHash = environmentHash(repo);
@@ -337,7 +420,10 @@ export async function runGuard(options: GuardOptions) {
     pushHistory(entry, run.passed ? "PASS" : "FAIL", run.outputDigest);
     results.push({ ...identity, status: run.passed ? "PASS" : "FAIL", durationMs: run.durationMs, outputDigest: run.outputDigest, ...(run.passed ? {} : { outputTail }) });
   }
-  saveImmunity(repo, lock);
+  const localKey = loadLocalSigningKey();
+  if (!lock.signature || (localKey && (!trustedPublicKeys?.length || trustedPublicKeys.includes(localKey.publicKey)))) {
+    saveImmunity(repo, lock);
+  }
   let exitCode: 0 | 1 | 2 | 3 = 0;
   for (const result of results) {
     if (!result.required) continue;
