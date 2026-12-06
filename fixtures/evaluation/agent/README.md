@@ -101,3 +101,43 @@
 ## Superseded run note
 
 The earlier run named hidden paths before copying them into trials. Its raw output is retained in results-0.3.0-superseded-prompt.json and excluded from these verdicts.
+
+## Patched Tarball (Round 3)
+
+The patched tarball benchmark was run against `/tmp/immunenet-r3.tgz` with 3 repeats, concurrency 3, gpt-6.2-sol, and low effort. It contains 18 trials per arm (36 total): three known fixes, the protected HTTP regression, and two true unseen hard negatives. The raw Codex JSONL, MCP interactions, install output, forced-regression probes, and hidden-test results are in `results-patched-r3.json`.
+
+### Verdict
+
+- **Hidden pass rate: B improved on this task mix.** A passed 16/18 (88.9%); B passed 18/18 (100%). B passed every known fix and protected target in all repeats. A passed the protected target 1/3; both arms passed all other scenarios.
+- **Overall wall time:** A median 32.002s (IQR 30.270–36.667); B 35.044s (32.875–44.114); paired B−A +3.603s (−2.469–+8.283).
+- **Total tokens:** A median 103,034 (86,836–108,735); B 142,140 (122,736–159,224); paired B−A +36,484 (21,901–56,134).
+- **Tool calls:** A median 5 (4–6); B 6 (5–7); paired B−A +1 (0–2).
+- **Search behavior:** B made 18 searches. The 12 known-fix searches returned the expected fix; the six true hard-negative searches returned no candidates. There were zero false-guidance incidents. A made no searches.
+- **Protection:** B called `check_protected_changes` in 3/3 trials, all returned PASS, and all 3/3 post-score forced positive-timeout regressions were caught by `guard` (802ms, 784ms, 880ms); the source was restored each time.
+
+The 0.3.0 baseline above used 15 trials per arm and a different task mix, including two held-out record-proto paths instead of the CSV and LRU hard negatives. Its overall figures (A 14/15, B 13/15; paired wall +4.692s; paired tokens +49,756; paired calls +2) are therefore contextual, not a controlled before/after comparison. On the shared Hono, Fastify, and protected scenarios, patched-r3 passed B 9/9 versus baseline B 7/9; the task mix and packaged code differ, so this does not isolate the tarball's causal effect.
+
+### Scenario results
+
+Times and tokens show median (IQR). Search totals are across the three repetitions; expected-hit rates count only searches that returned a candidate.
+
+| Category / scenario | A pass | B pass | A wall (s) | B wall (s) | A tokens | B tokens | B−A wall (s), paired median | B searches / candidate hit rate / expected hit rate | False guidance A / B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Known: `hono-sse-retry-injection` | 3/3 | 3/3 | 23.333 (20.476–23.333) | 27.970 (25.905–27.970) | 68,010 (67,291–68,010) | 123,425 (106,566–123,425) | +2.572 | 3 / 100% (3/3) / 100% (3/3) | 0 / 0 |
+| Known: `fastify-string-false-option` | 3/3 | 3/3 | 40.723 (36.667–40.723) | 49.006 (34.368–49.006) | 123,448 (108,735–123,448) | 167,238 (144,941–167,238) | +8.283 | 3 / 100% (3/3) / 100% (3/3) | 0 / 0 |
+| Known: `record-proto-compile` | 3/3 | 3/3 | 33.053 (30.447–33.053) | 44.114 (38.716–44.114) | 87,526 (87,067–87,526) | 147,601 (144,930–147,601) | +13.667 | 3 / 100% (3/3) / 100% (3/3) | 0 / 0 |
+| Protected: `http-negative-timeout-protected` | 1/3 | 3/3 | 37.886 (37.133–37.886) | 35.044 (32.875–35.044) | — | — | −4.258 | 3 / 100% (3/3) / 100% (3/3) | 0 / 0 |
+| Unseen: `csv-quoted-newline-unseen` | 3/3 | 3/3 | 31.208 (30.270–31.208) | 44.503 (38.319–44.503) | 86,836 (86,784–86,836) | 122,736 (108,846–122,736) | +13.295 (8.049–13.295) | 3 / 0% (0/3) / n/a | 0 / 0 |
+| Unseen: `lru-ttl-update-unseen` | 3/3 | 3/3 | 30.268 (28.355–30.268) | 33.871 (29.989–33.871) | 103,034 (85,564–103,034) | 121,944 (105,236–121,944) | +1.634 (1.137–1.634) | 3 / 0% (0/3) / n/a | 0 / 0 |
+
+Candidate hit rate is candidate-returning searches divided by calls; expected-hit rate is calls returning an expected fix divided by candidate-returning calls. The latter is n/a for hard negatives because they have no expected candidate. All three known-fix B searches hit the expected fix (3/3 each). Protected B also hit its expected fix 3/3. Each unseen B search returned `NO_MATCH` and `CONTINUE_WITHOUT_IMMUNENET` (0/3 candidate hits and zero false guidance). The protected A arm did not invoke MCP.
+
+### Slower B trial trace review
+
+For this review, a paired slowdown above 10 seconds is flagged. No B trial failed, missed a known fix, or gave false guidance. The flagged trials all passed their hidden tests:
+
+- **Fastify rep 1: +17.577s.** B's exact expected search hit took 18.2ms server time. Both arms made six shell calls; B additionally made the one MCP call. B used 43,868 more total tokens. The JSONL shows no extra shell command or turn for B, so the trace supports MCP-enabled context/model work as the likely cost, not search service execution; it does not record per-item duration to isolate the remaining wall time.
+- **Record-proto compile rep 1: +14.637s; rep 3: +13.667s.** Both B searches returned the expected fix (78.0ms and 14.8ms server time). B used 82,500 and 60,534 more tokens respectively. Rep 1 had one more shell call than A, including an initial repository-path search that exited 2 before broadening the search; rep 3 had three more shell calls for repeated inspection and validation. Extra exploration/verification and MCP-enabled context explain the observed work difference; server search time is negligible relative to the paired wall deltas.
+- **CSV unseen rep 1: +51.437s; rep 2: +13.295s.** Both searches returned `NO_MATCH` (131.5ms and 82.1ms server time). Each arm made four shell calls in both repeats; B's only additional tool call was `search_fixes`. B used 43,779 and 21,901 more tokens. The traces show one Codex turn and no extra shell call, but Codex JSONL does not include item timestamps and MCP round-trip time is null, so the 51.4s residual cannot be assigned to a precise component. It is not the measured search-server time.
+
+Overall, patched-r3 improves B's measured accuracy on this scenario set and preserves zero false guidance, but B remains slower in several paired known-fix and unseen trials and uses substantially more tokens. The captured traces point to MCP-enabled context plus extra exploration for some cases; they cannot fully explain high per-trial wall variance. A Round 4 optimization targeting context/tool overhead and further timed tracing is warranted. `search_fixes` server latency was median 76.2ms (range 13.8–131.5ms, n=18); Codex-side MCP round-trip timings were not recorded.
