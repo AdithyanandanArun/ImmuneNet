@@ -11,9 +11,14 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const args = process.argv.slice(2);
-const tarballIndex = args.indexOf('--tarball');
-const tarball = tarballIndex >= 0 ? resolve(args[tarballIndex + 1]) : null;
-const label = tarball ? 'patched-tarball' : 'npm-0.3.0';
+const argValue = name => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
+const tarballArg = argValue('--tarball');
+const tarball = tarballArg === undefined ? null : resolve(tarballArg);
+const cliPackage = JSON.parse(await readFile(join(root, 'packages/cli/package.json'), 'utf8'));
+const expectedVersion = argValue('--version') ?? cliPackage.version;
+assert.match(expectedVersion, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, `invalid expected version: ${expectedVersion}`);
+const packageLabel = tarball ? 'local tarball' : `immunenet@${expectedVersion}`;
+const label = tarball ? 'patched-tarball' : `npm-${expectedVersion}`;
 const base = await mkdtemp(join(tmpdir(), 'immunenet-real-user-'));
 const home = join(base, 'home');
 const prefix = join(base, 'global');
@@ -58,7 +63,7 @@ async function tool(client, name, input, check = () => {}) {
   return JSON.parse(body);
 }
 try {
-  const install = await run('npm', ['install', '-g', '--prefix', prefix, '--no-audit', '--no-fund', '--cache', join(tmpdir(), 'immunenet-npm-real-user-cache'), tarball ?? 'immunenet@0.3.0']);
+  const install = await run('npm', ['install', '-g', '--prefix', prefix, '--no-audit', '--no-fund', '--cache', join(tmpdir(), 'immunenet-npm-real-user-cache'), tarball ?? `immunenet@${expectedVersion}`]);
   assert.equal(install.code, 0, install.stderr);
   results.push({ name: 'install', kind: 'setup', ms: install.ms, passed: true });
   const clone = await run('git', ['clone', '--quiet', 'https://github.com/sindresorhus/p-memoize.git', repo]);
@@ -72,7 +77,7 @@ try {
   await writeFile(join(repo, 'acceptance.test.mjs'), `import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport pMemoize from './index.ts';\ntest('memoizes a resolved async result', async () => { let calls = 0; const fn = pMemoize(async () => ++calls); assert.equal(await fn(), 1); assert.equal(await fn(), 1); assert.equal(calls, 1); });\n`);
   results.push({ name: 'clone and prepare pinned p-memoize', kind: 'setup', ms: clone.ms + checkout.ms + deps.ms, passed: true });
 
-  await cli('version', ['--version'], 0, r => assert.match(r.stdout.trim(), /0\.3\.0/));
+  await cli('version', ['--version'], 0, r => assert.equal(r.stdout.trim(), expectedVersion));
   await cli('doctor --mcp --json', ['doctor', '--mcp', '--json'], 0, r => assert.doesNotThrow(() => JSON.parse(r.stdout)));
   await cli('init --mcp --client codex', ['init', '--mcp', '--client', 'codex', '--repo', repo], 0, r => assert.match(r.stdout, /codex|\.mcp/i));
   await cli('init --ci', ['init', '--ci', '--repo', repo], 0, r => assert.match(r.stdout, /workflow|created|written/i));
@@ -121,7 +126,7 @@ try {
   await cli('propagate --json', ['propagate', '--json', '--repo', repo], 0, r => assert.doesNotThrow(() => JSON.parse(r.stdout)));
   await cli('library stats', ['library', 'stats'], 0, r => assert.ok(r.stdout));
 
-  const report = { package: tarball ? 'local tarball' : 'immunenet@0.3.0', generatedAt: new Date().toISOString(), totalMs: Math.round(performance.now() - start), passed: results.filter(r => r.passed).length, failed: results.filter(r => !r.passed).length, results };
+  const report = { package: packageLabel,generatedAt: new Date().toISOString(), totalMs: Math.round(performance.now() - start), passed: results.filter(r => r.passed).length, failed: results.filter(r => !r.passed).length, results };
   const outputDir = join(root, 'scripts/acceptance/results');
   await mkdir(outputDir, { recursive: true });
   await writeFile(join(outputDir, `${label}.json`), `${JSON.stringify(report, null, 2)}\n`);
@@ -133,8 +138,8 @@ try {
   await mkdir(outputDir, { recursive: true });
   const passed = results.filter(r => r.passed).length;
   const failed = Math.max(1, results.filter(r => !r.passed).length);
-  await writeFile(join(outputDir, `${label}.json`), `${JSON.stringify({ package: tarball ? 'local tarball' : 'immunenet@0.3.0', generatedAt: new Date().toISOString(), passed, failed, results, error: String(error) }, null, 2)}\n`);
-  await writeFile(join(outputDir, `${label}.md`), `# ${tarball ? 'local tarball' : 'immunenet@0.3.0'} acceptance\n\nStopped after ${passed} passed steps.\n\n| Step | Type | Temp | Time | Exit | Result |\n|---|---|---|---:|---:|---|\n${results.map(r => `| ${r.name} | ${r.kind} | ${r.temperature ?? '—'} | ${r.ms} ms | ${r.actualExitCode ?? '—'} | ${r.passed ? 'PASS' : 'FAIL'} |`).join('\n')}\n\nFailure: ${String(error).replaceAll('|', '\\|')}\n`);
+  await writeFile(join(outputDir, `${label}.json`), `${JSON.stringify({ package: packageLabel,generatedAt: new Date().toISOString(), passed, failed, results, error: String(error) }, null, 2)}\n`);
+  await writeFile(join(outputDir, `${label}.md`), `# ${packageLabel} acceptance\n\nStopped after ${passed} passed steps.\n\n| Step | Type | Temp | Time | Exit | Result |\n|---|---|---|---:|---:|---|\n${results.map(r => `| ${r.name} | ${r.kind} | ${r.temperature ?? '—'} | ${r.ms} ms | ${r.actualExitCode ?? '—'} | ${r.passed ? 'PASS' : 'FAIL'} |`).join('\n')}\n\nFailure: ${String(error).replaceAll('|', '\\|')}\n`);
   console.error(error);
   process.exitCode = 1;
 } finally {
