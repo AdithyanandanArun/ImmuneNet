@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync } from "node:fs";
+import { channel } from "node:diagnostics_channel";
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,7 +62,10 @@ export function registerFixTools(server: McpServer) {
   let inference: InferenceClient | undefined;
   let activeRerankModel: string | undefined;
   const vectorsByModel = new Map<string, Map<string, Float32Array>>();
-  const router = new FixRouter();
+  let router = new FixRouter();
+  const perfChannel = channel("immunenet.search_fixes");
+  let coldStartMs = 0;
+  const offeredAt = new Map<string, number>();
   let lastRefreshAt = 0;
   let preEmbedding = false;
   let activeSearches = 0;
@@ -93,14 +97,16 @@ export function registerFixTools(server: McpServer) {
   function backgroundRefresh(active: ReturnType<typeof openFixStore>) {
     if (!sync || closed) return;
     const count = active.list().length;
+    const started = performance.now();
     void sync.refresh().then(() => {
       if (closed) return;
       lastRefreshAt = Date.now();
       if (active.list().length > count) backgroundPreEmbed(active);
-    });
+    }).finally(() => perfChannel.publish({ type: "background_sync", syncMs: performance.now() - started }));
   }
   function getStore() {
     if (!store) {
+      const coldStart = performance.now();
       mkdirSync(dirname(database), { recursive: true, mode: 0o700 });
       store = openFixStore(database, Boolean(syncConfig));
       if (!process.env.IMMUNENET_FIX_DB && !syncConfig && process.env.IMMUNENET_BUNDLED_COMMUNITY !== "0") {
@@ -109,6 +115,8 @@ export function registerFixTools(server: McpServer) {
       }
       if (syncConfig) sync = connectFixSync(syncConfig, store);
       if (sync) backgroundRefresh(store);
+      coldStartMs = performance.now() - coldStart;
+      router = new FixRouter(store.routerState(database));
     }
     return store;
   }
@@ -258,6 +266,9 @@ export function registerFixTools(server: McpServer) {
     let fixes: SavedFix[];
     let syncMs = 0;
     let storeMs = 0;
+    let repoLocateMs = 0;
+    let hostedInferenceMs = 0;
+    let telemetryPublished = false;
     const started = performance.now();
     activeSearches += 1;
     let shouldWarmVectors = false;
@@ -272,18 +283,13 @@ export function registerFixTools(server: McpServer) {
       } catch {
         return result({ status: "SEARCH_UNAVAILABLE", code: "FIX_STORE_UNAVAILABLE" }, true);
       }
-      let beforeCursor = active.cursor();
-      if (!fixes.length && router.shouldSearchRemote(query.symptom) && sync && Date.now() - lastRefreshAt >= threshold("IMMUNENET_SYNC_TTL_MS", 15_000, 0, 600_000)) {
-        const beforeCount = fixes.length;
-        const syncStart = performance.now();
-        const defaultSyncWaitMs = syncConfig && !isLoopbackUrl(syncConfig.endpoint.href) ? 10_000 : 5_000;
-        await Promise.race([sync.refresh().then(() => { lastRefreshAt = Date.now(); }), new Promise(resolve => setTimeout(resolve, threshold("IMMUNENET_SYNC_WAIT_MS", defaultSyncWaitMs, 0, 30_000)))]);
-        syncMs = performance.now() - syncStart;
-        fixes = active.list();
-        const cursor = active.cursor();
-        if (fixes.length !== beforeCount || cursor !== beforeCursor) { beforeCursor = cursor; shouldWarmVectors = true; }
+      if (!fixes.length) {
+        if (sync) backgroundRefresh(active);
+        const totalMs = performance.now() - started;
+        perfChannel.publish({ coldStartMs, dbMs: storeMs, syncMs: 0, hostedInferenceMs: 0, networkTransitMs: 0, repoLocateMs, totalMs });
+        telemetryPublished = true;
+        return result({ status: "NO_MATCH", candidates: [], action: "CONTINUE_WITHOUT_IMMUNENET", search: { tier: router.shouldSearchRemote(query.symptom) ? "L1" : "ROUTED_SKIP", timing: { totalMs, syncMs: 0, storeMs, embedMs: 0, rerankMs: 0 } } });
       }
-      if (!fixes.length) return result({ status: "NO_MATCH", candidates: [], action: "CONTINUE_WITHOUT_IMMUNENET", search: { tier: router.shouldSearchRemote(query.symptom) ? "L1" : "ROUTED_SKIP", timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
       const fingerprint = normalizedFingerprint(query.symptom);
       const exact = fingerprint.length >= 20 && fixes.find(fix =>
         normalizedFingerprint(fix.symptom) === fingerprint &&
@@ -293,6 +299,8 @@ export function registerFixTools(server: McpServer) {
       if (exact) {
         const applicability = assessApplicability(query, exact, { similarity: 1, lexicalRank: 1 });
         router.recordLookup(performance.now() - started, true);
+        active.saveRouterState(database, router.state());
+        offeredAt.set(exact.id, Date.now());
         backgroundRefresh(active);
         return result({
           status: "CANDIDATES",
@@ -303,6 +311,7 @@ export function registerFixTools(server: McpServer) {
       }
       if (!router.shouldSearchRemote(query.symptom)) {
         router.recordLookup(performance.now() - started, false);
+        active.saveRouterState(database, router.state());
         return result({ status: "NO_MATCH", candidates: [], action: "CONTINUE_WITHOUT_IMMUNENET", search: { tier: "ROUTED_SKIP", timing: { totalMs: performance.now() - started, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
       }
       try {
@@ -338,33 +347,15 @@ export function registerFixTools(server: McpServer) {
         const elapsed = performance.now() - started;
         if ("timeout" in matchesOrTimeout) {
           router.recordLookup(elapsed, false);
+          active.saveRouterState(database, router.state());
           return result({ status: "NO_MATCH", fallback: "TIMEOUT", action: "CONTINUE_WITHOUT_IMMUNENET", candidates: [], search: { tier: "L2", timing: { totalMs: elapsed, syncMs, storeMs, embedMs: 0, rerankMs: 0 } } });
         }
         let matches = matchesOrTimeout.value;
         router.recordLookup(elapsed, matches.status === "CANDIDATES");
-        if (matches.status === "NO_MATCH" && sync && Date.now() - lastRefreshAt >= threshold("IMMUNENET_SYNC_TTL_MS", 15_000, 0, 600_000)) {
-          const countBefore = fixes.length;
-          const cursorBefore = storeHandle.cursor();
-          const refreshStart = performance.now();
-          await Promise.race([sync.refresh().then(() => { lastRefreshAt = Date.now(); }), new Promise(resolve => setTimeout(resolve, threshold("IMMUNENET_SYNC_WAIT_MS", 2_500, 0, 30_000)))]);
-          syncMs += performance.now() - refreshStart;
-          fixes = storeHandle.list();
-          if (fixes.length !== countBefore || storeHandle.cursor() !== cursorBefore) {
-            shouldWarmVectors = true;
-            matches = await searchSavedFixes(query, fixes, client, {
-              model: client.config.models.embed,
-              minSimilarity: threshold("IMMUNENET_MIN_SIMILARITY", DEFAULT_MIN_SIMILARITY, 0, 1),
-              minRerankScore: threshold("IMMUNENET_MIN_RERANK_SCORE", DEFAULT_MIN_RERANK_SCORE, -Infinity, Infinity),
-              rerank: Boolean(activeRerankModel),
-              rerankMode: process.env.IMMUNENET_RERANK_MODE === "always" || process.env.IMMUNENET_RERANK_MODE === "off" ? process.env.IMMUNENET_RERANK_MODE : "adaptive",
-              lexicalIds: storeHandle.lexical([query.symptom, query.context, query.rootCause].filter(Boolean).join(" ")),
-              maxSyncEmbed,
-              getVector: id => vectors.get(id),
-              putVector: (id, vector) => { storeHandle.putVector(id, model, vector); vectors.set(id, vector); },
-            });
-          }
-        }
+        active.saveRouterState(database, router.state());
+        if (matches.status === "NO_MATCH" && sync) backgroundRefresh(active);
         const candidates = matches.candidates.filter(candidate => !storeHandle.get(candidate.id)?.retiredReason);
+        for (const candidate of candidates) offeredAt.set(candidate.id, Date.now());
         if (candidates.length) backgroundRefresh(storeHandle);
         const second = candidates[1];
         const top = candidates[0];
@@ -383,8 +374,14 @@ export function registerFixTools(server: McpServer) {
             ...(enriched.repoProtection ? { repoProtection: enriched.repoProtection } : {}),
           };
         });
-        const timing = { ...matches.search.timing, totalMs: performance.now() - started, syncMs, storeMs };
+        const locateStart = performance.now();
         const repoContext = locateRepoContext(rawQuery.repoPath, [query.symptom, query.context, query.rootCause, compact[0]?.title, compact[0]?.rootCause].filter(Boolean).join(" "), { hasCandidates: compact.length > 0 });
+        repoLocateMs = performance.now() - locateStart;
+        const totalMs = performance.now() - started;
+        const timing = { ...matches.search.timing, totalMs, syncMs: 0, storeMs };
+        const hostedInferenceMs = (matches.search.timing.embedMs ?? 0) + (matches.search.timing.rerankMs ?? 0);
+        perfChannel.publish({ coldStartMs, dbMs: storeMs, syncMs: 0, hostedInferenceMs, networkTransitMs: hostedInferenceMs, repoLocateMs, totalMs });
+        telemetryPublished = true;
         return result({ ...matches, status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? high ? "APPLY_AND_VERIFY" : "REVIEW_CANDIDATES" : "CONTINUE_WITHOUT_IMMUNENET", candidates: compact, ...(repoContext ? { repoContext } : {}), search: { ...matches.search, timing } });
       } catch (error) {
         if (error instanceof ConfigurationError) {
@@ -404,8 +401,13 @@ export function registerFixTools(server: McpServer) {
               ...(enriched.repoProtection ? { repoProtection: enriched.repoProtection } : {}),
             };
           });
+          const locateStart = performance.now();
           const repoContext = locateRepoContext(rawQuery.repoPath, [query.symptom, query.context, query.rootCause, candidates[0]?.title, candidates[0]?.rootCause].filter(Boolean).join(" "), { hasCandidates: candidates.length > 0 });
-          return result({ ...offline, candidates, ...(repoContext ? { repoContext } : {}), status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? offline.action : "CONTINUE_WITHOUT_IMMUNENET", search: { ...offline.search, timing: { ...offline.search.timing, totalMs: performance.now() - started, syncMs, storeMs } } });
+          repoLocateMs = performance.now() - locateStart;
+          const totalMs = performance.now() - started;
+          perfChannel.publish({ coldStartMs, dbMs: storeMs, syncMs: 0, hostedInferenceMs: 0, networkTransitMs: 0, repoLocateMs, totalMs });
+          telemetryPublished = true;
+          return result({ ...offline, candidates, ...(repoContext ? { repoContext } : {}), status: candidates.length ? "CANDIDATES" : "NO_MATCH", action: candidates.length ? offline.action : "CONTINUE_WITHOUT_IMMUNENET", search: { ...offline.search, timing: { ...offline.search.timing, totalMs, syncMs: 0, storeMs } } });
         }
         const code = error instanceof ConfigurationError ? "SIE_CONFIGURATION_REQUIRED" : "SIE_SEARCH_FAILED";
         return result({ status: "SEARCH_UNAVAILABLE", code, ...(error instanceof ProviderError ? { reason: error.kind } : {}) }, true);
@@ -413,6 +415,10 @@ export function registerFixTools(server: McpServer) {
     } finally {
       activeSearches = Math.max(0, activeSearches - 1);
       if (shouldWarmVectors && active) backgroundPreEmbed(active);
+      if (!telemetryPublished) {
+        const totalMs = performance.now() - started;
+        perfChannel.publish({ coldStartMs, dbMs: storeMs, syncMs: 0, hostedInferenceMs, networkTransitMs: hostedInferenceMs, repoLocateMs, totalMs });
+      }
     }
   });
 
@@ -499,11 +505,23 @@ export function registerFixTools(server: McpServer) {
     try {
       if (change.outcome === "not_applicable") {
         const status = getStore().recordTransfer(change.id, reason ?? "missing_prerequisite", outcomeId);
+        const offered = offeredAt.get(change.id);
+        if (status === "RECORDED" && offered !== undefined) {
+          router.recordMissDuration(Date.now() - offered);
+          getStore().saveRouterState(database, router.state());
+          offeredAt.delete(change.id);
+        }
         void sync?.refresh();
         return result({ status, id: change.id, recordedAs: "transfer_rejection", reason: reason ?? "missing_prerequisite" }, status === "NOT_FOUND");
       }
       if (reason) return result({ status: "INVALID_REPORT", code: "REASON_ONLY_FOR_NOT_APPLICABLE" }, true);
       const status = getStore().mutate({ id: change.id, type: "outcome", outcome: change.outcome }, outcomeId);
+      const offered = offeredAt.get(change.id);
+      if (status === "RECORDED" && offered !== undefined) {
+        router.recordAgentDuration(Date.now() - offered, change.outcome === "helped");
+        getStore().saveRouterState(database, router.state());
+        offeredAt.delete(change.id);
+      }
       void sync?.refresh();
       return result({ status, id: change.id }, status === "NOT_FOUND" || status === "REJECTED_EVENT_ID");
     } catch {

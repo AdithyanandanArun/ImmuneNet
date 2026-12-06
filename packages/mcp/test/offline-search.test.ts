@@ -60,6 +60,18 @@ test("offline lexical search finds four bundled fixes without upstream names", a
   }
 });
 
+test("Hono CR/LF phrasing matches the SSE retry injection fix", async () => {
+  const queries = [
+    "SSE retry field lacks CR/LF validation during serialization",
+    "SSE retry serialization must reject CR and LF while preserving valid numeric retry values",
+  ];
+  for (const symptom of queries) {
+    const result = await search(symptom);
+    assert.equal(result.action, "APPLY_AND_VERIFY", symptom);
+    assert.match(result.candidates[0]!.title, /writeSSE.*retry/i);
+  }
+});
+
 test("offline lexical search rejects diverse unrelated hard negatives", async () => {
   const queries = [
     "JWT signature verification accepts a forged algorithm", "React stale closure in useEffect reads old state",
@@ -80,17 +92,28 @@ test("offline lexical search rejects diverse unrelated hard negatives", async ()
 
 test("offline L1 ranks all labeled preflight requests and rejects every negative", async () => {
   let positiveRankOne = 0;
+  let positiveCount = 0;
+  let negativeCount = 0;
+  let negativeFalsePositives = 0;
   const failures: string[] = [];
   for (const item of preflight.cases) {
     const result = await search(item.request, item.language);
     if (item.isNegative) {
-      if (result.status !== "NO_MATCH") failures.push(`${item.id}: false positive ${result.candidates[0]?.title}`);
+      negativeCount += 1;
+      if (result.status !== "NO_MATCH") {
+        negativeFalsePositives += 1;
+        failures.push(`${item.id}: false positive ${result.candidates[0]?.title}`);
+      }
       continue;
     }
+    positiveCount += 1;
     if (item.expectedFixIds.includes(result.candidates[0]?.id ?? "")) positiveRankOne += 1;
     else failures.push(`${item.id}: got ${result.candidates[0]?.id ?? "NO_MATCH"}, expected ${item.expectedFixIds.join(",")}`);
   }
-  assert.ok(positiveRankOne >= 29, `rank-one positives ${positiveRankOne}/30; ${failures.join("; ")}`);
+  assert.equal(positiveCount, 30);
+  assert.equal(negativeCount, 32);
+  assert.equal(negativeFalsePositives, 0);
+  assert.equal(positiveRankOne, 30, `rank-one positives ${positiveRankOne}/30; ${failures.join("; ")}`);
   assert.equal(failures.length, 0, failures.join("; "));
 });
 
@@ -118,7 +141,7 @@ test("offline L1 matches all nine real Codex search calls", async () => {
   }
 });
 
-test("default MCP tool schema stays under 4,800 JSON characters", async () => {
+test("default MCP tool schema stays under 4,200 JSON characters", async () => {
   const serverPath = fileURLToPath(new URL("../src/server.ts", import.meta.url));
   const client = new Client({ name: "schema-size-test", version: "1" });
   await client.connect(new StdioClientTransport({
@@ -129,7 +152,7 @@ test("default MCP tool schema stays under 4,800 JSON characters", async () => {
   try {
     const { tools } = await client.listTools();
     assert.equal(tools.length, 10, JSON.stringify(tools.map(tool => tool.name)));
-    assert.ok(JSON.stringify(tools).length <= 4800, `default tools/list is ${JSON.stringify(tools).length} characters`);
+    assert.ok(JSON.stringify(tools).length <= 4200, `default tools/list is ${JSON.stringify(tools).length} characters`);
   } finally {
     await client.close();
   }

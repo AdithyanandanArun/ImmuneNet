@@ -54,18 +54,18 @@ export function registerFixTools(server: McpServer) {
   let closed = false;
   for (const [name, inputSchema] of Object.entries(tools)) {
     server.registerTool(name, {
-      description: name === "search_fixes" ? "Find saved fixes and local target files for a bug."
-        : name === "save_fix" ? "Save a novel verified reusable fix."
-        : name === "list_fixes" ? "List saved fixes for review."
-        : name === "report_fix_outcome" ? "Report outcomes for a saved fix."
-        : name === "retire_fix" ? "Retire incorrect fixes and revoke protection."
-        : name === "prepare_repair" ? "Prepare repair with rollback snapshot."
-        : name === "verify_repair" ? "Verify repair and protect behavior."
-        : name === "rollback_repair" ? "Restore repair snapshot from repository."
-        : name === "preflight_change" ? "Find relevant saved behavior constraints."
-        : name === "check_protected_changes" ? "Check protected files for regressions."
-        : name === "immunity_graph" ? "Summarize linked failure families and protections."
-        : "Explore a scenario for failure variants.",
+      description: name === "search_fixes" ? "Search fixes."
+        : name === "save_fix" ? "Save a verified fix."
+        : name === "list_fixes" ? "List saved fixes."
+        : name === "report_fix_outcome" ? "Report a fix outcome."
+        : name === "retire_fix" ? "Retire a fix."
+        : name === "prepare_repair" ? "Prepare a repair."
+        : name === "verify_repair" ? "Verify a repair."
+        : name === "rollback_repair" ? "Restore a repair snapshot."
+        : name === "preflight_change" ? "Check saved constraints."
+        : name === "check_protected_changes" ? "Check protected changes."
+        : name === "immunity_graph" ? "Summarize fix relationships."
+        : "Explore failure variants.",
       inputSchema,
     }, async (input) => {
       if (closed) return result({ code: "SERVER_CLOSED" }, true);

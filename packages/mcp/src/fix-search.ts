@@ -33,6 +33,11 @@ const OFFLINE_TECH_WORDS = new Set([...OFFLINE_TECHS.map(([name]) => name), "use
 const OFFLINE_MATCH_STOP = new Set("the and with for add use make support new from that this into all per via each its our your not are was when then should must can will code implement implementation feature function fix update change file files handle need needs way has have using also only where what which while than them they their there because before after during without within over under these those some such very just like more most other same both every".split(" "));
 function offlineTokens(text: string) {
   const result = new Set<string>();
+  if (/\b(?:cr\s*\/\s*lf|crlf|cr\s+and\s+lf|cr\s+or\s+lf|cr|lf)\b|\\[rn]/i.test(text) && /\b(?:sse|serialization|serialize|line injection|newline|retry field)\b/i.test(text)) {
+    result.add("newline");
+    result.add("crlf");
+    if (/\bcr\b/i.test(text)) { result.add("carriage"); result.add("return"); }
+  }
   const add = (token: string) => {
     token = token.toLowerCase();
     if (token.length < 3 || OFFLINE_MATCH_STOP.has(token)) return;
@@ -85,6 +90,7 @@ function offlineTechnologies(text: string): Set<string> {
   const has = (term: string) => lower.includes(term);
   const found = new Set<string>();
   for (const [name] of OFFLINE_TECHS) if (has(name)) found.add(name);
+  if (/\bsse\b/i.test(text) && /\b(?:retry|serializ)/i.test(text) && /\b(?:cr\s*\/\s*lf|crlf|cr\s+and\s+lf|cr\s+or\s+lf|cr|lf)\b|\\[rn]/i.test(text)) found.add("hono");
   if (has("z.record") || has("z.union") || has("z.intersection") || has("z.fromjsonschema")) found.add("zod");
   if (has("res.send") || has("res.json") || has("res.header")) found.add("express");
   if (has("reply.raw") || has("reply.removeheader") || has("compileserializationschema")) found.add("fastify");

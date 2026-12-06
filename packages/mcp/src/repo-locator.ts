@@ -26,8 +26,6 @@ export type RepoTargetFile = {
 
 export type RepoContext = {
   targetFiles: RepoTargetFile[];
-  sourceFiles: string[];
-  testFiles: string[];
   testCommand?: string;
   protectedPaths?: string[];
   note?: string;
@@ -149,7 +147,7 @@ function buildExcerpt(content: string, tokens: readonly string[], budget: number
 /**
  * Grounds a search_fixes lookup in the caller's actual local repository so agents edit local files
  * directly instead of probing upstream file paths from other repositories or spending an extra turn
- * listing files. Bounded to 250 source files and ~4.6 KB total excerpt size.
+ * listing files. Bounded to 250 source files and ~2.4 KB total excerpt size.
  */
 export function locateRepoContext(
   repoPath: string | undefined,
@@ -204,7 +202,7 @@ export function locateRepoContext(
   const nonBarrel = scored.filter(item => !(/(^|\/)index\.[cm]?[jt]s$/i.test(item.rel) && item.content.length < 300));
   const pool = nonBarrel.length ? nonBarrel : scored;
   const picked = pool.slice(0, 3);
-  let remainingBudget = 4_600;
+  let remainingBudget = 2_400;
   const targetFiles: RepoTargetFile[] = [];
   for (let i = 0; i < picked.length; i++) {
     const item = picked[i]!;
@@ -222,8 +220,6 @@ export function locateRepoContext(
 
   return {
     targetFiles,
-    sourceFiles: sourceFiles.slice(0, 12),
-    testFiles: testFiles.slice(0, 6),
     ...(testCommand ? { testCommand } : {}),
     ...(protectedPaths ? { protectedPaths } : {}),
     ...(options.hasCandidates

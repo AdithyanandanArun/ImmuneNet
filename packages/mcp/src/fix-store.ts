@@ -99,6 +99,9 @@ export function openFixStore(path: string, sync = false) {
         cursor TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS fix_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS fix_router_state (
+        workspace TEXT PRIMARY KEY, state TEXT NOT NULL
+      );
       INSERT INTO fixes_fts(rowid, title, symptom, root_cause, context)
         SELECT rowid, json_extract(content, '$.title'), json_extract(content, '$.symptom'),
           json_extract(content, '$.rootCause'), json_extract(content, '$.context')
@@ -331,6 +334,14 @@ export function openFixStore(path: string, sync = false) {
           return { eventId: event.eventId, id: event.id, type: event.type, status: Number(row.status), code: String(row.code) };
         });
       return { count, events };
+    },
+    routerState(workspace: string) {
+      const raw = db.prepare("SELECT state FROM fix_router_state WHERE workspace = ?").get(workspace)?.state as string | undefined;
+      return raw ? JSON.parse(raw) as { probability: number; lookupMs: number; agentMs: number; reuseMs: number; missMs: number; sampleCount: number } : undefined;
+    },
+    saveRouterState(workspace: string, state: { probability: number; lookupMs: number; agentMs: number; reuseMs: number; missMs: number; sampleCount: number }) {
+      db.prepare("INSERT INTO fix_router_state(workspace, state) VALUES (?, ?) ON CONFLICT(workspace) DO UPDATE SET state = excluded.state")
+        .run(workspace, JSON.stringify(state));
     },
     close() {
       db.close();
