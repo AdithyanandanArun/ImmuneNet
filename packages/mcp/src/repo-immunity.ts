@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -12,9 +12,8 @@ import {
   type ImmunityLockV2,
 } from "@immunenet/engine/immunity-memory";
 import { generateLockSigningKeyPair, signImmunityLock, verifyImmunityLockSignature } from "@immunenet/engine/lock-signing";
-import { dependencyClosure, dependentClosure, updateCapabilityIndex, type CapabilityIndex } from "@immunenet/indexer";
+import type { CapabilityIndex } from "@immunenet/indexer";
 import { digestJson } from "@immunenet/protocol";
-import { AdapterCache, runIsolatedRegressionCheck } from "./fix-repair.ts";
 
 /**
  * Repository immune memory (MEM-01..05, PRE-04/05, FIX-06).
@@ -182,19 +181,109 @@ export function hashRepoFiles(repo: string, paths: readonly string[]): Record<st
   return hashes;
 }
 
-function loadIndex(repo: string): CapabilityIndex | undefined {
+// --- Capability index (CTX-06) ---
+// Warm guard runs must not load the TypeScript compiler behind `@immunenet/indexer`. `currentCapabilityIndex` reads
+// `.immunenet/index.json` only when it is provably what `updateCapabilityIndex` would return: same source-file list,
+// same content hashes. Anything else goes through `refreshCapabilityIndex`, which rebuilds lazily.
+
+const INDEX_FILE = join(".immunenet", "index.json");
+// Mirrors the cache version and file filters of @immunenet/indexer (capability.ts); a mismatch only forces a rebuild.
+const INDEX_VERSION = 1;
+const INDEX_SOURCE = /\.(?:[cm]?[jt]sx?)$/i;
+const INDEX_IGNORE = /(^|\/)(node_modules|dist|build|coverage|vendor|\.immunenet)\//;
+const INDEX_MAX_FILES = 5000;
+const INDEX_MAX_FILE_BYTES = 512 * 1024;
+
+/** Same listing as the indexer: tracked and untracked source files, sorted, capped. Empty outside Git, as in the indexer. */
+function listIndexedFiles(root: string): string[] {
   try {
-    return updateCapabilityIndex(repo).index;
+    const tracked = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    return [...new Set(tracked.split("\n").map(line => line.trim()).filter(file => INDEX_SOURCE.test(file) && !INDEX_IGNORE.test(file)))].sort().slice(0, INDEX_MAX_FILES);
+  } catch {
+    return [];
+  }
+}
+
+/** The cached index when every indexed file is unchanged and no file was added or removed; otherwise undefined. */
+export function currentCapabilityIndex(repo: string): CapabilityIndex | undefined {
+  const root = resolve(repo);
+  let previous: CapabilityIndex = { version: INDEX_VERSION, files: {} };
+  try {
+    const cached = JSON.parse(readFileSync(join(root, INDEX_FILE), "utf8")) as CapabilityIndex;
+    if (cached.version === INDEX_VERSION && cached.files && typeof cached.files === "object") previous = cached;
+  } catch { /* missing or unreadable: an empty cache is what the indexer starts from */ }
+  const list = listIndexedFiles(root);
+  if (Object.keys(previous.files).length !== list.length || list.some(file => !previous.files[file])) return undefined;
+  for (const file of list) {
+    try {
+      const full = join(root, file);
+      if (statSync(full).size > INDEX_MAX_FILE_BYTES) return undefined;
+      if (sha256(readFileSync(full, "utf8")).slice("sha256:".length) !== previous.files[file]!.hash) return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return previous;
+}
+
+/**
+ * Up-to-date capability index for this repository, rebuilt incrementally (and persisted) when stale. Callers that
+ * then use the synchronous helpers (`protectInLock`, `driftedSinceEvidence`) should await this first.
+ */
+export async function refreshCapabilityIndex(repo: string): Promise<CapabilityIndex | undefined> {
+  const current = currentCapabilityIndex(repo);
+  if (current) return current;
+  try {
+    const { updateCapabilityIndex } = await import("@immunenet/indexer");
+    return updateCapabilityIndex(resolve(repo)).index;
   } catch {
     return undefined;
   }
+}
+
+/** Import graph over the indexed files (file → resolved intra-repository imports), as in the indexer. */
+function importGraph(index: CapabilityIndex): Map<string, Set<string>> {
+  const graph = new Map<string, Set<string>>();
+  for (const [file, record] of Object.entries(index.files)) {
+    graph.set(file, new Set(record.imports.flatMap(item => item.toPath ? [item.toPath] : [])));
+  }
+  return graph;
+}
+
+/** Transitive dependencies of the given files, excluding themselves (same traversal as the indexer). */
+function dependencyClosure(index: CapabilityIndex, paths: readonly string[], limit = 500): string[] {
+  const graph = importGraph(index);
+  const seen = new Set<string>(paths);
+  const queue = [...paths];
+  while (queue.length && seen.size < limit) {
+    for (const next of graph.get(queue.shift()!) ?? []) if (!seen.has(next)) { seen.add(next); queue.push(next); }
+  }
+  for (const item of paths) seen.delete(item);
+  return [...seen].sort();
+}
+
+/** Transitive importers of the given files (same traversal as the indexer). */
+function dependentClosure(index: CapabilityIndex, paths: readonly string[], limit = 500): string[] {
+  const reverse = new Map<string, Set<string>>();
+  for (const [file, targets] of importGraph(index)) for (const target of targets) {
+    const group = reverse.get(target) ?? new Set<string>();
+    group.add(file);
+    reverse.set(target, group);
+  }
+  const seen = new Set<string>(paths);
+  const queue = [...paths];
+  while (queue.length && seen.size < limit) {
+    for (const next of reverse.get(queue.shift()!) ?? []) if (!seen.has(next)) { seen.add(next); queue.push(next); }
+  }
+  for (const item of paths) seen.delete(item);
+  return [...seen].sort();
 }
 
 /**
  * Deep content hashes for watched paths (CTX-06): each path's hash covers its own content plus every
  * repository file it transitively imports, so evidence is invalidated when a dependency changes.
  */
-export function createWatchHasher(repo: string, index = loadIndex(repo)) {
+export function createWatchHasher(repo: string, index = currentCapabilityIndex(repo)) {
   const shallow = new Map<string, string | undefined>();
   const file = (path: string) => {
     if (!shallow.has(path)) shallow.set(path, hashRepoFiles(repo, [path])[path]);
@@ -213,7 +302,7 @@ export function createWatchHasher(repo: string, index = loadIndex(repo)) {
 }
 
 /** Files whose behavior a change may affect: the changes plus their transitive importers. */
-export function impactedPaths(repo: string, changed: readonly string[], index = loadIndex(repo)) {
+export function impactedPaths(repo: string, changed: readonly string[], index = currentCapabilityIndex(repo)) {
   return index ? [...new Set([...changed, ...dependentClosure(index, changed)])] : [...changed];
 }
 
@@ -268,6 +357,7 @@ export function protectInLock(lock: ImmunityLockV2, input: ProtectInput): Immuni
   const watchPaths = [...new Set(input.watchPaths.map(path => repoRelative(input.repo, path)))].sort();
   const check = { ...input.check, testPaths: input.check.testPaths.map(path => repoRelative(input.repo, path)) };
   const envHash = environmentHash(input.repo);
+  const index = currentCapabilityIndex(input.repo);
   let entry = lock.vaccines.find(item => item.digest === input.digest);
   if (!entry) {
     if (lock.vaccines.length >= MAX_ENTRIES) throw new ImmunityConfigError(`Immunity lock is limited to ${MAX_ENTRIES} entries`);
@@ -282,15 +372,21 @@ export function protectInLock(lock: ImmunityLockV2, input: ProtectInput): Immuni
   if (input.fixId) entry.fixId = input.fixId;
   if (input.title) entry.title = input.title;
   if (input.family) entry.family = input.family;
-  const sourceHashes = createWatchHasher(input.repo)(watchPaths);
-  recordEvidence(entry, {
-    sourceHash: hashSources(watchPaths, sourceHashes),
-    envHash,
-    artifactDigest: entry.digest,
-    status: input.result.passed ? "PASS" : "FAIL",
-    verifiedAt: new Date().toISOString(),
-    outputDigest: input.result.outputDigest,
-  });
+  if (index) {
+    recordEvidence(entry, {
+      sourceHash: hashSources(watchPaths, createWatchHasher(input.repo, index)(watchPaths)),
+      envHash,
+      artifactDigest: entry.digest,
+      status: input.result.passed ? "PASS" : "FAIL",
+      verifiedAt: new Date().toISOString(),
+      outputDigest: input.result.outputDigest,
+    });
+  } else {
+    // Without a current index the transitive source hash is unknown. Recording a shallower hash would let a later
+    // guard wrongly trust it, so the protection stays unverified until the next guard run re-checks it.
+    delete entry.cachedEvidence;
+    entry.state = input.result.passed ? "applicable" : "failing";
+  }
   pushHistory(entry, input.result.passed ? "PASS" : "FAIL", input.result.outputDigest);
   return entry;
 }
@@ -361,7 +457,7 @@ export async function runGuard(options: GuardOptions) {
   }
   const changedPaths = options.changedPaths ?? gitChangedPaths(repo, options.base);
   const envHash = environmentHash(repo);
-  const index = loadIndex(repo);
+  const index = await refreshCapabilityIndex(repo);
   const hasher = createWatchHasher(repo, index);
   // Changed-symbol impact: a change to a helper affects every protection watching one of its importers.
   const changed = new Set(impactedPaths(repo, changedPaths, index));
@@ -387,6 +483,7 @@ export async function runGuard(options: GuardOptions) {
     }
     // Sources or environment changed since the last evidence: invalidate before re-verifying.
     invalidateAffectedEntries({ schema_version: 2, vaccines: [entry] }, entry.watchPaths, envHash);
+    const { runIsolatedRegressionCheck } = await import("./fix-repair.ts");
     let missingTests = false;
     for (const path of entry.check.testPaths) if (!existsSync(join(repo, path))) missingTests = true;
     if (missingTests) {
@@ -563,8 +660,9 @@ export function readAttempts(repo: string, fixId?: string): RepairAttempt[] {
  * SEC-06: when a fix is retired or revoked, its cached adapters, the protections derived from it and
  * discoveries that cite it stop being trusted in this repository.
  */
-export function revokeFixInRepository(repo: string, fixId: string, reason: string) {
+export async function revokeFixInRepository(repo: string, fixId: string, reason: string) {
   const root = resolve(repo);
+  const { AdapterCache } = await import("./fix-repair.ts");
   const adapters = new AdapterCache({ repoPath: root }).revokeArtifact(fixId);
   let protections = 0;
   try {

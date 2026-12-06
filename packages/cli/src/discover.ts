@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { exploreScenario, type ExploreResult, type OperatorKind } from "@immunenet/engine";
-import { loadImmunity, protectInLock, saveImmunity } from "@immunenet/mcp/repo-immunity";
+import { loadImmunity, protectInLock, refreshCapabilityIndex, saveImmunity } from "@immunenet/mcp/repo-immunity";
 
 const integer = (value: string | undefined, name: string, min: number, max: number) => {
   if (value === undefined) return undefined;
@@ -49,11 +49,14 @@ export async function runDiscoverCommand(args: string[]): Promise<number> {
     scenario: { type: "string" }, repo: { type: "string", default: "." }, seed: { type: "string" },
     "max-runs": { type: "string" }, "budget-ms": { type: "string" }, corrected: { type: "string" },
     emit: { type: "boolean" }, "emit-dir": { type: "string" }, protect: { type: "boolean" }, save: { type: "boolean" },
-    operators: { type: "string" }, coordinate: { type: "boolean" }, json: { type: "boolean" },
+    operators: { type: "string" }, coordinate: { type: "boolean" }, contract: { type: "string" }, json: { type: "boolean" },
   } });
   if (!values.scenario) {
-    throw new Error("Usage: immunenet discover --scenario <file> [--repo <path>] [--seed n] [--max-runs n] [--budget-ms n] [--corrected <path>] [--emit] [--protect] [--save] [--json]");
+    throw new Error("Usage: immunenet discover --scenario <file> [--repo <path>] [--seed n] [--max-runs n] [--budget-ms n] [--corrected <path>] [--emit] [--protect] [--save] [--coordinate [--contract <id>]] [--json]");
   }
+  const contract = values.contract?.trim();
+  if (values.contract !== undefined && !contract) throw new Error("--contract must be a non-empty id");
+  if (contract && !values.coordinate) throw new Error("--contract only applies to a coordinated run; add --coordinate");
   const repo = resolve(values.repo);
   const emitDir = values["emit-dir"] ?? (values.emit || values.protect ? "test/immunenet-discovered" : undefined);
   const seed = integer(values.seed, "--seed", 1, 2 ** 31);
@@ -66,8 +69,9 @@ export async function runDiscoverCommand(args: string[]): Promise<number> {
     ...(values.corrected ? { correctedRepo: resolve(values.corrected) } : {}), ...(emitDir ? { emitDir } : {}),
     ...(values.operators ? { operators: values.operators.split(",").map(item => item.trim()) as OperatorKind[] } : {}),
   };
-  const coordinated = explore ? await explore(exploreOptions) : undefined;
+  const coordinated = explore ? await explore({ ...exploreOptions, ...(contract ? { contract } : {}) }) : undefined;
   const result = coordinated?.result ?? await exploreScenario(exploreOptions);
+  if (values.protect) await refreshCapabilityIndex(repo);
   const saved = values.save || values.protect ? recordDiscoveries(repo, result, Boolean(values.protect)) : [];
   if (values.json) {
     console.log(JSON.stringify({ ...result, exploredDigests: result.exploredDigests.length, saved, ...(coordinated ? { coordination: coordinated.coordination } : {}) }));

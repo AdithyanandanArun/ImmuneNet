@@ -17,7 +17,7 @@ import { analyzeImplementationRequest, detectProtectedCapabilityChanges } from "
 import { isEvidenceValid } from "@immunenet/engine/immunity-memory";
 import {
   createWatchHasher, currentBranch, detectRepoLanguage, diffSinceSnapshot, driftedSinceEvidence, environmentHash, fixDatabasePath, gitChangedPaths, hashRepoFiles, ImmunityConfigError,
-  impactedPaths, isSharedBranch, loadImmunity, protectInLock, readAttempts, readSnapshot, recordAttempt, revokeFixInRepository, removeSnapshot, restoreSnapshot, runGuard, saveImmunity, snapshotFiles,
+  impactedPaths, isSharedBranch, loadImmunity, protectInLock, readAttempts, readSnapshot, recordAttempt, refreshCapabilityIndex, revokeFixInRepository, removeSnapshot, restoreSnapshot, runGuard, saveImmunity, snapshotFiles,
 } from "./repo-immunity.ts";
 import { openFixStore, transferRejectionReasons, type FixInput, type SavedFix } from "./fix-store.ts";
 import { configureFixSync, connectFixSync, fixId, fixInput, fixOutcomeId, fixText, resolveHostedSieEnvironment } from "./fix-sync.ts";
@@ -25,6 +25,46 @@ import { FixRouter } from "./fix-routing.ts";
 import { buildImmunityGraph, neighborhood, readDiscoveries, summarizeFamilies } from "./immunity-graph.ts";
 import { readPropagationState } from "./propagation.ts";
 import { locateRepoContext } from "./repo-locator.ts";
+import { listRepairTemplates } from "./repair-templates.ts";
+
+type DeterministicPatchPreview = { templateId: string; templateVersion: string; filePath: string; diffPreview: string };
+
+/**
+ * Dry-run preview for an APPLY_AND_VERIFY hit (matches offline-search-tool): the first target file where a
+ * deterministic repair template applies. Only previews the diff; it never writes to the repository.
+ */
+export function withDeterministicPreview<T extends { executionPath: string }>(
+  candidate: T, repoPath: string | undefined, targets: readonly { path: string }[] | undefined,
+): T & { deterministicPatch?: DeterministicPatchPreview } {
+  if (!repoPath || !targets) return candidate;
+  for (const target of targets) {
+    const filePath = resolve(repoPath, target.path);
+    let source: string;
+    try {
+      if (!existsSync(filePath)) continue;
+      source = readFileSync(filePath, "utf8");
+    } catch {
+      continue;
+    }
+    for (const template of listRepairTemplates()) {
+      const preview = template.applyDeterministic(source, filePath);
+      if (preview.applied && preview.diffPreview) {
+        return {
+          ...candidate, executionPath: "EXACT_VERIFIED_REUSE",
+          deterministicPatch: { templateId: preview.templateId, templateVersion: preview.templateVersion, filePath: target.path, diffPreview: preview.diffPreview.slice(0, 500) },
+        };
+      }
+    }
+  }
+  return candidate;
+}
+
+/** Protected repositories need a current capability index before the synchronous evidence helpers run. */
+async function prepareRepoIndex(repo: string) {
+  try {
+    if (loadImmunity(repo).vaccines.length) await refreshCapabilityIndex(repo);
+  } catch { /* an invalid lock is reported by the tools that read it */ }
+}
 
 export const fixInstructions = [
   "For ordinary bugs, call search_fixes once with symptom and repoPath; adapt and verify a match. Do not call save_fix or report_fix_outcome when reuse succeeds; after NO_MATCH, save only a non-obvious reusable root cause.",
@@ -254,6 +294,7 @@ export function registerFixTools(server: McpServer) {
       ? [extracted.env.language, extracted.env.runtime, ...extracted.env.frameworks].filter(Boolean).join(", ")
       : "";
     const effectiveContext = [rawQuery.context, envContext ? `Environment: ${envContext}` : undefined].filter(Boolean).join(" | ") || undefined;
+    if (rawQuery.repoPath) await prepareRepoIndex(resolve(rawQuery.repoPath));
     const query = {
       symptom: derivedSymptom,
       ...(effectiveContext ? { context: effectiveContext } : {}),
@@ -376,6 +417,7 @@ export function registerFixTools(server: McpServer) {
         });
         const locateStart = performance.now();
         const repoContext = locateRepoContext(rawQuery.repoPath, [query.symptom, query.context, query.rootCause, compact[0]?.title, compact[0]?.rootCause].filter(Boolean).join(" "), { hasCandidates: compact.length > 0 });
+        if (repoContext && high && compact[0]) compact[0] = withDeterministicPreview(compact[0], rawQuery.repoPath, repoContext.targetFiles);
         repoLocateMs = performance.now() - locateStart;
         const totalMs = performance.now() - started;
         const timing = { ...matches.search.timing, totalMs, syncMs: 0, storeMs };
@@ -403,6 +445,7 @@ export function registerFixTools(server: McpServer) {
           });
           const locateStart = performance.now();
           const repoContext = locateRepoContext(rawQuery.repoPath, [query.symptom, query.context, query.rootCause, candidates[0]?.title, candidates[0]?.rootCause].filter(Boolean).join(" "), { hasCandidates: candidates.length > 0 });
+          if (repoContext && offline.action === "APPLY_AND_VERIFY" && candidates[0]) candidates[0] = withDeterministicPreview(candidates[0], rawQuery.repoPath, repoContext.targetFiles);
           repoLocateMs = performance.now() - locateStart;
           const totalMs = performance.now() - started;
           perfChannel.publish({ coldStartMs, dbMs: storeMs, syncMs: 0, hostedInferenceMs: 0, networkTransitMs: 0, repoLocateMs, totalMs });
@@ -533,11 +576,11 @@ export function registerFixTools(server: McpServer) {
     description: "Retire incorrect fixes and revoke protection.",
     inputSchema: z.strictObject({ id: fixId, reason: fixText(500), repoPath: fixText(500).refine(value => isAbsolute(value), "repoPath must be absolute").optional() }),
     annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: true },
-  }, ({ repoPath, ...change }) => {
+  }, async ({ repoPath, ...change }) => {
     try {
       const status = getStore().mutate({ ...change, type: "retire" });
       void sync?.refresh();
-      const revoked = repoPath && status !== "NOT_FOUND" ? revokeFixInRepository(resolve(repoPath), change.id, change.reason) : undefined;
+      const revoked = repoPath && status !== "NOT_FOUND" ? await revokeFixInRepository(resolve(repoPath), change.id, change.reason) : undefined;
       return result({ status, id: change.id, ...(revoked ? { revoked } : {}) }, status === "NOT_FOUND");
     } catch {
       return result({ code: "FIX_STORE_UNAVAILABLE" }, true);
@@ -648,6 +691,7 @@ export function registerFixTools(server: McpServer) {
         cwd: repo, command, timeoutMs: timeoutMs ?? 120_000,
         readOnlyTestPaths: testPaths.map(path => resolve(repo, path)),
       });
+      if (protect) await refreshCapabilityIndex(repo);
       const patch = repairId ? diffSinceSnapshot(repo, repairId) ?? "" : "";
       const branch = currentBranch(repo);
       const shared = isSharedBranch(branch);
@@ -786,6 +830,7 @@ export function registerFixTools(server: McpServer) {
       const lock = loadImmunity(repo);
       const changed = changedPaths ?? gitChangedPaths(repo, base);
       const touched = detectProtectedCapabilityChanges(changed, lock);
+      await prepareRepoIndex(repo);
       for (const digest of driftedSinceEvidence(repo, lock)) {
         const entry = lock.vaccines.find(item => item.digest === digest)!;
         if (!touched.some(item => item.digest === digest)) touched.push({ digest, matchedPaths: entry.watchPaths, state: entry.state });

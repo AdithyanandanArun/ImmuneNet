@@ -197,7 +197,7 @@ test("guard reports invalid locks as configuration errors and missing tests as i
 });
 
 test("guard re-verifies protections when a transitive dependency of a watched file changes", async () => {
-  const { protectInLock, loadImmunity, saveImmunity } = await import("../src/repo-immunity.ts");
+  const { protectInLock, loadImmunity, refreshCapabilityIndex, saveImmunity } = await import("../src/repo-immunity.ts");
   const repo = mkdtempSync(join(tmpdir(), "immunenet-deep-hash-"));
   try {
     execFileSync("git", ["init", "-q"], { cwd: repo });
@@ -205,6 +205,8 @@ test("guard re-verifies protections when a transitive dependency of a watched fi
     writeFileSync(join(repo, "src/helper.mjs"), "export const factor = 2;\n");
     writeFileSync(join(repo, "src/api.mjs"), "import { factor } from './helper.mjs';\nexport const double = (n) => n * factor;\n");
     writeFileSync(join(repo, "test/api.test.mjs"), "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { double } from '../src/api.mjs';\ntest('double', () => assert.equal(double(2), 4));\n");
+    // protectInLock records transitive hashes only against a current capability index, as the MCP and CLI callers ensure.
+    await refreshCapabilityIndex(repo);
     const lock = loadImmunity(repo);
     protectInLock(lock, { repo, digest: "double", title: "double", watchPaths: ["src/api.mjs", "test/api.test.mjs"],
       check: { command: [process.execPath, "--test", "test/api.test.mjs"], testPaths: ["test/api.test.mjs"] }, result: { passed: true, outputDigest: "x" } });
@@ -219,4 +221,59 @@ test("guard re-verifies protections when a transitive dependency of a watched fi
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+test("a protection recorded without a current index is not trusted until a guard run verifies it", async () => {
+  const { protectInLock, loadImmunity, saveImmunity } = await import("../src/repo-immunity.ts");
+  const repo = mkdtempSync(join(tmpdir(), "immunenet-cold-index-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    writeFileSync(join(repo, "api.test.mjs"), "import test from 'node:test';\ntest('ok', () => {});\n");
+    const lock = loadImmunity(repo);
+    protectInLock(lock, { repo, digest: "cold", title: "cold", watchPaths: ["api.test.mjs"],
+      check: { command: [process.execPath, "--test", "api.test.mjs"], testPaths: ["api.test.mjs"] }, result: { passed: true, outputDigest: "x" } });
+    assert.equal(lock.vaccines[0]!.cachedEvidence, undefined, "no shallow hash is stored without an index");
+    saveImmunity(repo, lock);
+    assert.equal((await runGuard({ repo })).results[0]!.status, "PASS");
+    assert.equal((await runGuard({ repo })).results[0]!.status, "CACHED_PASS");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("the warm index reader returns exactly what the indexer rebuilds, and rejects any stale file", async () => {
+  const { currentCapabilityIndex, refreshCapabilityIndex } = await import("../src/repo-immunity.ts");
+  const { updateCapabilityIndex } = await import("@immunenet/indexer");
+  const repo = mkdtempSync(join(tmpdir(), "immunenet-index-parity-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("mkdir", ["-p", "src"], { cwd: repo });
+    writeFileSync(join(repo, "src/helper.mjs"), "export const factor = 2;\n");
+    writeFileSync(join(repo, "src/api.mjs"), "import { factor } from './helper.mjs';\nexport const double = (n) => n * factor;\n");
+    writeFileSync(join(repo, "src/api.test.mjs"), "import './api.mjs';\n");
+    assert.equal(currentCapabilityIndex(repo), undefined, "no cache yet");
+    const rebuilt = await refreshCapabilityIndex(repo);
+    assert.deepEqual(currentCapabilityIndex(repo), rebuilt, "the cache is current right after a rebuild");
+    assert.deepEqual(rebuilt, updateCapabilityIndex(repo, { persist: false }).index);
+    writeFileSync(join(repo, "src/helper.mjs"), "export const factor = 3;\n");
+    assert.equal(currentCapabilityIndex(repo), undefined, "an edited file makes the cache stale");
+    assert.deepEqual(await refreshCapabilityIndex(repo), updateCapabilityIndex(repo, { persist: false }).index);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("deterministic repair previews attach to a hit without touching the repository", async () => {
+  const { withDeterministicPreview } = await import("../src/fix-tools-impl.ts");
+  const honoRepo = fileURLToPath(new URL("../../../fixtures/bench/hono-sse-retry-injection/repo", import.meta.url));
+  const before = readFileSync(join(honoRepo, "src/sse.js"), "utf8");
+  const hit = withDeterministicPreview({ id: "sse", executionPath: "DIRECT_REPAIR" }, honoRepo, [{ path: "src/sse.js" }]);
+  assert.equal(hit.executionPath, "EXACT_VERIFIED_REUSE");
+  assert.equal(hit.deterministicPatch?.templateId, "sse-crlf-injection-guard");
+  assert.equal(hit.deterministicPatch?.filePath, "src/sse.js");
+  assert.ok(hit.deterministicPatch?.diffPreview);
+  assert.equal(readFileSync(join(honoRepo, "src/sse.js"), "utf8"), before, "the preview must not mutate the repository");
+  const untouched = withDeterministicPreview({ id: "csv", executionPath: "DIRECT_REPAIR" }, honoRepo, undefined);
+  assert.equal(untouched.deterministicPatch, undefined);
+  assert.equal(untouched.executionPath, "DIRECT_REPAIR");
 });
