@@ -6,7 +6,7 @@ import { analyzeImplementationRequest, type ImmunityEntryV2 } from "@immunenet/e
 import { configureFixSync } from "@immunenet/mcp/fix-sync";
 import { openFixStore } from "@immunenet/mcp/fix-store";
 import {
-  createLocalSigningKey, detectRepoLanguage, fixDatabasePath, IMMUNITY_FILE, loadImmunity, loadTrustedPublicKeys, localSigningKeyPath,
+  createLocalSigningKey, detectRepoLanguage, fixDatabasePath, IMMUNITY_FILE, loadImmunity, loadLocalSigningKey, loadTrustedPublicKeys, localSigningKeyPath,
   repoRelative, runGuard, saveImmunity, saveTrustedPublicKey,
 } from "@immunenet/mcp/repo-immunity";
 import { digestJson } from "@immunenet/protocol";
@@ -152,7 +152,7 @@ export async function runImmunityCommand(args: string[]): Promise<number> {
     return 0;
   }
   if (action === "sign") {
-    const key = values["no-create"] ? undefined : createLocalSigningKey();
+    const key = values["no-create"] ? loadLocalSigningKey() : createLocalSigningKey();
     if (!key) throw new Error("No local signing key exists; run `immunenet immunity keygen` first or omit --no-create");
     const lock = loadImmunity(root);
     saveImmunity(root, lock, { sign: true });
