@@ -55,9 +55,14 @@ export async function runLibraryCommand(args: string[]): Promise<number> {
   const bundledLibrary = fileURLToPath(new URL("../data/community-fixes.json", import.meta.url));
   const workspaceLibrary = fileURLToPath(new URL("../../../data/community-fixes.json", import.meta.url));
   const defaultLibrary = existsSync(bundledLibrary) ? bundledLibrary : workspaceLibrary;
+  const bundledQualifications = fileURLToPath(new URL("../data/library-qualification.json", import.meta.url));
+  const workspaceQualifications = fileURLToPath(new URL("../../../data/library-qualification.json", import.meta.url));
   const [action, ...rest] = args;
+  const defaultOut = action === "stats"
+    ? (existsSync(bundledQualifications) ? bundledQualifications : workspaceQualifications)
+    : "data/library-qualification.json";
   const { values } = parseArgs({ args: rest, options: {
-    library: { type: "string", default: defaultLibrary }, out: { type: "string", default: "data/library-qualification.json" },
+    library: { type: "string", default: defaultLibrary }, out: { type: "string", default: defaultOut },
     id: { type: "string", multiple: true }, all: { type: "boolean" }, limit: { type: "string" }, sandbox: { type: "string", default: "docker" },
     image: { type: "string" }, repeats: { type: "string" }, "cache-dir": { type: "string" }, retry: { type: "boolean" }, json: { type: "boolean" },
   } });

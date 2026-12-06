@@ -79,9 +79,9 @@ try {
   await chmod(join(staging, "src", "cli.js"), 0o755);
   await copyFile(join(root, "LICENSE"), join(staging, "LICENSE"));
   await copyFile(join(root, "packages", "mcp", "README.md"), join(staging, "README.md"));
-await mkdir(join(staging, "data"), { recursive: true });
-await copyFile(join(root, "data", "community-fixes.json"), join(staging, "data", "community-fixes.json"));
-await copyFile(join(root, "data", "library-qualification.json"), join(staging, "data", "library-qualification.json"));
+  await mkdir(join(staging, "data"), { recursive: true });
+  await copyFile(join(root, "data", "community-fixes.json"), join(staging, "data", "community-fixes.json"));
+  await copyFile(join(root, "data", "library-qualification.json"), join(staging, "data", "library-qualification.json"));
   await mkdir(destination, { recursive: true });
   const output = execFileSync("npm", ["pack", staging, "--ignore-scripts", "--json", "--pack-destination", destination], { encoding: "utf8" });
   const result = JSON.parse(output);

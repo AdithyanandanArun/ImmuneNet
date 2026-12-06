@@ -30,8 +30,14 @@ if (args.length === 1 && args[0] === "--version") {
   if (!existsSync(`${repo}/.immunenet/immunity.lock.json`)) {
     console.log("No protections in .immunenet/immunity.lock.json. Verify a repair with the MCP verify_repair tool to add one.");
   } else {
-    await import("./cli-full.ts");
+    await runFastCommand(() => import("./immunity.ts"), "runGuardCommand");
   }
+} else if (args[0] === "guard") {
+  await runFastCommand(() => import("./immunity.ts"), "runGuardCommand");
+} else if (args[0] === "preflight") {
+  await runFastCommand(() => import("./immunity.ts"), "runPreflightCommand");
+} else if (args[0] === "immunity") {
+  await runFastCommand(() => import("./immunity.ts"), "runImmunityCommand");
 } else if (args[0] === "discover") {
   await runFastCommand(() => import("./discover.ts"), "runDiscoverCommand");
 } else if (args[0] === "library") {

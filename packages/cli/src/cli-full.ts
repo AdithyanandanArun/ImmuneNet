@@ -31,8 +31,8 @@ const help = `Usage: immunenet <command> [options]
   mcp                                         Start the fix memory MCP server over stdio
   init [--repo <path>] [--force]              Create an empty immunenet.lock.json
   init --mcp [--repo <path>]                  Add fix memory MCP config and agent guidance
-       [--client claude|codex|cursor|all]
-       [--hooks]                              Also add Claude Code hooks to .claude/settings.json
+       [--client claude|codex|cursor|opencode|all]
+       [--hooks]                              Also install provider hooks for the selected client(s)
   doctor [--json]                             Check local tools and SIE configuration
   doctor --mcp [--repo <path>] [--json]       Check fix memory agent files, store, SIE, and team sync
   validate <manifest.json> [--json]            Validate a vaccine and print its digest
@@ -329,7 +329,7 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     case "init": {
-      const usage = "Usage: immunenet init [--repo <path>] [--force] or immunenet init --mcp [--repo <path>] [--client claude|codex|cursor|all] [--hooks]";
+      const usage = "Usage: immunenet init [--repo <path>] [--force] or immunenet init --mcp [--repo <path>] [--client claude|codex|cursor|opencode|all] [--hooks]";
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
