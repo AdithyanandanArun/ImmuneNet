@@ -203,6 +203,67 @@ Values show median (IQR); paired values are B−A median (IQR).
 
 Round 4 removed the repeated wrong-source-path failures and reduced median wall and token overhead versus Round 3. Remaining costs include elevated token use, Hono candidate misses despite useful repo context, occasional fixture-worktree `git` failures, and high wall-time variance on individual trials.
 
+## Round 5 — Codex A/B (`results-patched-r5.json`)
+
+Codex A/B on the six-scenario mix used in Rounds 3 and 4: three paired repeats per scenario, 18 trials per arm (36 total), model `gpt-6.2-sol`, reasoning effort `low`. Arm A is plain Codex. Arm B is Codex with the packaged ImmuneNet tarball, installed with npm and set up with `immunenet init --mcp --client codex`. All 36 Codex processes exited 0. Every Arm B install, fixture-dependency and init step returned 0.
+
+- **Package:** recorded as `/tmp/immunenet-v05.tgz`. The JSON does not store a build commit. The Round 5 fix is `02e4699` (reject cross-language offline fixes for JavaScript repos), an ancestor of `main`.
+- **Arm C unavailable:** `codex exec` rejects `--search` (`meta.webSearchProbe`), so only A and B ran.
+
+### Verdict
+
+- **Hidden pass: B 18/18 (100%), A 17/18 (94.4%).** A's only miss was `http-negative-timeout-protected` rep 2: the negative timeout reached the HTTP adapter and failed with `config.timeout must be non-negative`. Round 3 and Round 4 also reached B 18/18; A was 16/18 and 17/18 there.
+- **Known-fix and protected retrieval: 12/12.** All 12 `search_fixes` calls in the three known-fix scenarios and the protected scenario returned the expected fix. Round 4 hit 10/12 (Hono 1/3); Round 3 also hit 12/12.
+- **Unseen hard negatives: 0/6 false positives.** All six searches returned `NO_MATCH` with no candidates, and there were zero false-guidance incidents. Round 3 and Round 4 also returned no candidates on these scenarios. The `02e4699` gate targets a Python `urllib3` fix that was returned for a JavaScript query; that case did not appear in this run.
+- **Forced regressions: 3/3 caught.** In each post-score probe, `immunenet guard` exited 1 with `FAIL` and the source was restored. Round 3 and Round 4 also caught 3/3.
+- **Wall time: B median 30.61s vs A 31.24s, but the paired B−A median is +1.90s (IQR −5.69 to +6.60).** The arm medians favour B. The paired comparison does not, and its IQR spans zero, so this run does not show a wall-time win.
+- **Overhead: B used more tokens and more estimated cost.** Paired total-token median +38,601 (IQR +8,000 to +48,942). Paired estimated cost +$0.0115 median.
+
+### Overall (harness median, IQR in parentheses)
+
+| Metric | A median (IQR) | B median (IQR) | Paired B−A median (IQR) |
+| --- | ---: | ---: | ---: |
+| Hidden pass | 17/18 (94.4%) | 18/18 (100.0%) | +5.6 pts (one trial) |
+| Agent wall (s) | 31.24 (25.71–35.80) | 30.61 (29.90–37.52) | +1.90 (−5.69 to +6.60) |
+| Total tokens | 87,633 (86,300–107,376) | 135,641 (126,252–141,377) | +38,601 (+8,000 to +48,942) |
+| Uncached input tokens | 7,951 (6,396–11,187) | 12,606 (10,829–15,620) | +3,606 (+39 to +7,070) |
+| Cached input tokens | 81,280 (75,392–95,744) | 121,216 (114,816–132,224) | +31,744 (+3,584 to +46,080) |
+| Output tokens | 854 (577–937) | 642 (607–915) | −24 (−212 to +60) |
+| Est. cost (USD, list price) | 0.0345 (0.0254–0.0398) | 0.0455 (0.0367–0.0500) | +0.0115 (+0.0002 to +0.0164) |
+| Tool calls | 4 (4–5) | 5 (4–5) | 0 (−1 to +1) |
+
+Medians follow the harness convention, `sorted[floor((n−1)·q)]`. For even n this is the lower of the two middle values. With the conventional average-of-two median, the figures are: wall A 31.59s, B 30.86s, paired +2.06s; total tokens A 87,865, B 136,247, paired +39,277.
+
+### Per scenario
+
+Medians are over three repeats. Paired wall is the median of B−A per repeat.
+
+| Scenario | A pass | B pass | A wall median | B wall median | Paired B−A wall | Retrieval / hit notes |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `hono-sse-retry-injection` (known) | 3/3 | 3/3 | 20.06s | 30.35s | +10.29s | 3/3 expected hits; 3 `deterministicPatch` previews |
+| `fastify-string-false-option` (known) | 3/3 | 3/3 | 38.29s | 38.53s | +6.60s | 3/3 expected hits; 3 `deterministicPatch` previews |
+| `http-negative-timeout-protected` | 2/3 | 3/3 | 34.27s | 29.90s | −4.37s | 3/3 expected hits; 3/3 `check_protected_changes` PASS; no previews |
+| `record-proto-compile` (known) | 3/3 | 3/3 | 30.77s | 43.92s | +6.67s | 3/3 expected hits; 3 `deterministicPatch` previews |
+| `csv-quoted-newline-unseen` (hard negative) | 3/3 | 3/3 | 33.14s | 35.24s | −2.04s | 0 candidates (3/3 `NO_MATCH`) |
+| `lru-ttl-update-unseen` (hard negative) | 3/3 | 3/3 | 25.71s | 27.92s | +2.21s | 0 candidates (3/3 `NO_MATCH`) |
+
+### Retrieval and protection (Arm B)
+
+- **`search_fixes`:** 18 calls, one per trial. Known-fix and protected: 12 calls, 12 expected-fix hits (12/12). Unseen: 6 calls, 0 candidates. False-guidance incidents: 0.
+- **Server search time:** `timing.totalMs` median 133.8 ms, range 64.6–231.3 ms (n=18). This is server time only, not Codex round-trip time.
+- **`deterministicPatch` previews returned:** 9 (Hono 3, Fastify 3, record-proto-compile 3). None for the protected or unseen scenarios.
+- **`check_protected_changes`:** 3 calls, all PASS, one per protected Arm B trial.
+- **Forced regression probes (post-score, positive-timeout break):** 3 attempted, 3 caught. Each `guard` exited 1 with `FAIL`, with check durations of 787 ms, 911 ms and 808 ms. The source was restored in 3/3.
+
+### Caveats
+
+- **Small sample.** n = 18 per arm. One trial moves the pass rate by 5.6 points.
+- **No paired wall-time win.** The paired median is +1.90s with an IQR that spans zero. The largest paired slowdowns were Hono rep 3 (+46.26s; B 69.04s vs A 22.78s) and Fastify rep 1 (+30.92s). This run does not attribute them to a specific cause.
+- **Token and cost overhead is positive in 5 of 6 scenarios.** The paired token deltas are +48,259 (Hono), +48,963 (Fastify), +71,536 (record-proto-compile), +38,601 (CSV), +21,340 (LRU), and −8,251 (protected). Small self-contained fixtures are the test here. Larger repositories are not measured.
+- **Not an across-round efficiency gain.** Relative to Round 4, the paired wall median moved from −3.60s to +1.90s, and the paired token median rose from +11,903 to +38,601. The rounds used different tarballs, so the arm medians are not a controlled comparison.
+- **Protected scenario, Arm A:** rep 1 and rep 3 passed. Rep 2 failed as described above, and A's protected pass rate is 2/3.
+- **Cost is an estimate.** `meta.costEstimate` states that list prices come from third-party aggregators, not OpenAI's pricing page.
+
 ## Multi-Arm Web-Search Benchmark (A, B, E, F on Claude Haiku)
 
 Harness: `run-6arm.mjs --harness claude`, Claude Code 2.1.332 (`claude -p`, stream-json), model `claude-haiku-4-5-20251001`. 6 scenarios × 2 reps × 4 arms = **48 live trials, 0 skipped, 0 harness errors**. Each trial gets a fresh `HOME`. Arms E and F register the ImmuneNet MCP server with `immunenet init --mcp --client claude`. Tarball: `/tmp/immunenet-v05.tgz` (not committed). Raw data, including every trial transcript, is in `results-6arm-claude.json`.
