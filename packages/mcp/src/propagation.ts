@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { detectFamilies, detectLanguages } from "@immunenet/engine";
+import { detectFamilies, detectLanguages, detectTechnologies } from "@immunenet/engine";
 import { buildFailureFingerprint } from "./fix-applicability.ts";
 import type { SavedFix } from "./fix-store.ts";
 import { detectRepoLanguage } from "./repo-immunity.ts";
@@ -13,7 +13,15 @@ import { detectRepoLanguage } from "./repo-immunity.ts";
  */
 
 export type PropagationConfig = { enabled: boolean; autoRun?: boolean; maxAdvisories?: number };
-export type RepoProfile = { language?: string; dependencies: string[]; families: string[]; vocabulary: string[]; filesScanned: number };
+export type RepoProfile = {
+  language?: string;
+  name?: string;
+  dependencies: string[];
+  technologies: string[];
+  families: string[];
+  vocabulary: string[];
+  filesScanned: number;
+};
 export type Advisory = {
   fixId: string;
   title: string;
@@ -30,6 +38,66 @@ const STATE = join(".immunenet", "advisories.json");
 const SOURCE = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|cs)$/;
 const MAX_FILES = 400;
 const MAX_BYTES = 64 * 1024;
+
+// Exact package-name aliases for concrete products. Matching whole package names (rather than running
+// cue regexes over a dependency list) stops transitive names like "@fastify/busboy" from turning an
+// undici repository into a Fastify repository.
+const DEPENDENCY_TECHNOLOGIES: Record<string, string> = {
+  axios: "axios", zod: "zod", express: "express", fastify: "fastify", hono: "hono", undici: "undici",
+  "p-queue": "p-queue", "@trpc/server": "trpc", "@trpc/client": "trpc", trpc: "trpc",
+  "@tanstack/react-query": "tanstack-query", "@tanstack/query-core": "tanstack-query", swr: "swr",
+  zustand: "zustand", react: "react", "react-dom": "react", next: "nextjs", vite: "vite",
+  "react-router": "react-router", "@remix-run/react": "react-router", tailwindcss: "tailwindcss",
+  ioredis: "ioredis", pg: "node-postgres", "pg-native": "node-postgres", postgres: "postgres-js",
+  prisma: "prisma", "@prisma/client": "prisma", drizzle: "drizzle", "drizzle-orm": "drizzle",
+  typeorm: "typeorm", knex: "knex",
+};
+// Product anchors that are too common to prove applicability on their own.
+const GENERIC_ANCHORS = new Set(["react", "postgres", "redis"]);
+
+function namedTechnologies(names: Iterable<string>): string[] {
+  const technologies = new Set<string>();
+  for (const name of names) {
+    const key = name.trim().toLowerCase();
+    const mapped = DEPENDENCY_TECHNOLOGIES[key];
+    if (mapped) technologies.add(mapped);
+  }
+  return [...technologies];
+}
+
+function manifestName(root: string): string | undefined {
+  try {
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name?: unknown; repository?: unknown };
+    if (typeof pkg.name === "string" && pkg.name.trim()) return pkg.name.trim();
+    const repository = typeof pkg.repository === "string" ? pkg.repository : (pkg.repository as { url?: unknown } | undefined)?.url;
+    if (typeof repository === "string") {
+      const match = repository.match(/([^/]+?)(?:\.git)?$/);
+      if (match) return match[1];
+    }
+  } catch { /* not Node */ }
+  try {
+    const pyproject = readFileSync(join(root, "pyproject.toml"), "utf8");
+    const match = pyproject.match(/^\s*name\s*=\s*["']([^"']+)["']/m);
+    if (match) return match[1];
+  } catch { /* not pyproject */ }
+  try {
+    const setup = readFileSync(join(root, "setup.cfg"), "utf8");
+    const match = setup.match(/^\s*name\s*=\s*(\S+)/m);
+    if (match) return match[1];
+  } catch { /* not setup.cfg */ }
+  try {
+    const cargo = readFileSync(join(root, "Cargo.toml"), "utf8");
+    const match = cargo.match(/^\s*name\s*=\s*["']([^"']+)["']/m);
+    if (match) return match[1];
+  } catch { /* not Cargo */ }
+  try {
+    const gomod = readFileSync(join(root, "go.mod"), "utf8");
+    const match = gomod.match(/^module\s+(\S+)/m);
+    const moduleName = match?.[1];
+    if (moduleName) return moduleName.split("/").at(-1);
+  } catch { /* not Go */ }
+  return undefined;
+}
 
 export function readPropagationConfig(repo: string): PropagationConfig {
   try {
@@ -78,14 +146,21 @@ export function identifierTokens(text: string): Set<string> {
 export function profileRepository(repo: string): RepoProfile {
   const root = resolve(repo);
   const dependencies = new Set<string>();
+  const runtimeDependencies = new Set<string>();
   try {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Record<string, Record<string, string> | undefined>;
-    for (const field of ["dependencies", "devDependencies", "peerDependencies"]) for (const name of Object.keys(pkg[field] ?? {})) dependencies.add(name.toLowerCase());
+    for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
+      for (const name of Object.keys(pkg[field] ?? {})) {
+        dependencies.add(name.toLowerCase());
+        // Dev-only packages are test/build tooling, not evidence that the repository ships this behavior.
+        if (field !== "devDependencies") runtimeDependencies.add(name.toLowerCase());
+      }
+    }
   } catch { /* not a Node project */ }
   try {
     for (const line of readFileSync(join(root, "requirements.txt"), "utf8").split("\n")) {
       const name = line.trim().split(/[<>=!~\s\[;]/, 1)[0];
-      if (name && !name.startsWith("#")) dependencies.add(name.toLowerCase());
+      if (name && !name.startsWith("#")) { dependencies.add(name.toLowerCase()); runtimeDependencies.add(name.toLowerCase()); }
     }
   } catch { /* not a pip project */ }
   const families = new Set<string>();
@@ -101,7 +176,13 @@ export function profileRepository(repo: string): RepoProfile {
   }
   const vocabulary = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 400).map(([token]) => token);
   const language = detectRepoLanguage(root);
-  return { ...(language ? { language } : {}), dependencies: [...dependencies].sort(), families: [...families].sort(), vocabulary, filesScanned: files.length };
+  const name = manifestName(root);
+  const selfTechnologies = name ? [...detectTechnologies(name), ...namedTechnologies([name])] : [];
+  const technologies = [...new Set([...selfTechnologies, ...namedTechnologies(runtimeDependencies)])].sort();
+  return {
+    ...(language ? { language } : {}), ...(name ? { name } : {}), dependencies: [...dependencies].sort(), technologies,
+    families: [...families].sort(), vocabulary, filesScanned: files.length,
+  };
 }
 
 export function matchFixToRepository(fix: SavedFix, profile: RepoProfile): Omit<Advisory, "matchedAt"> | undefined {
@@ -111,9 +192,20 @@ export function matchFixToRepository(fix: SavedFix, profile: RepoProfile): Omit<
   const reasons: string[] = [];
   const languages = detectLanguages(text);
   if (profile.language && languages.size && !languages.has(profile.language)) return undefined;
-  let score = 0;
+
+  const fixTechnologies = new Set(detectTechnologies(text));
+  const selfTechnologies = new Set(profile.name ? [...detectTechnologies(profile.name), ...namedTechnologies([profile.name])] : []);
+  const dependencyTechnologies = new Set(profile.technologies.filter(tech => !selfTechnologies.has(tech) && !GENERIC_ANCHORS.has(tech)));
+  const selfAnchors = [...fixTechnologies].filter(tech => selfTechnologies.has(tech));
+  const dependencyAnchors = [...fixTechnologies].filter(tech => dependencyTechnologies.has(tech));
+  // Without a shared concrete product the family/vocabulary signals are far too broad: almost every
+  // repository contains caching, retry and abort code. Require a real product anchor.
+  if (selfAnchors.length === 0 && dependencyAnchors.length === 0) return undefined;
+
+  let score = selfAnchors.length > 0 ? 6 : 3;
+  reasons.push(selfAnchors.length > 0 ? `Repository implements ${selfAnchors.join(", ")}` : `Depends on ${dependencyAnchors.join(", ")}`);
   const deps = fingerprint.dependencies.filter(dep => profile.dependencies.includes(dep.toLowerCase()));
-  if (deps.length) { score += 3; reasons.push(`Uses ${deps.join(", ")}`); }
+  if (deps.length) { score += 1; reasons.push(`Uses ${deps.join(", ")}`); }
   const families = [...detectFamilies(text)].filter(family => profile.families.includes(family));
   if (families.length) { score += 1.5 * Math.min(families.length, 2); reasons.push(`Code exhibits ${families.join(", ")} behavior`); }
   const vocabulary = new Set(profile.vocabulary);
@@ -124,10 +216,11 @@ export function matchFixToRepository(fix: SavedFix, profile: RepoProfile): Omit<
   const helped = fix.helpedCount ?? 0;
   if (helped) { score += Math.min(helped, 3) * 0.25; reasons.push(`Verified helpful ${helped} time(s)`); }
   if (rejected > helped) score -= 0.5;
-  // A behavior-family match alone is too broad: require a shared dependency or concrete shared concepts.
-  if (score < 2.5 || (!deps.length && (!families.length || shared.length < 2))) return undefined;
+  // A consumer-dependency match still needs a shared mechanism; a library's own fixes are directly applicable.
+  if (selfAnchors.length === 0 && families.length === 0 && shared.length < 2) return undefined;
   return {
-    fixId: fix.id, title: fix.title, verdict: deps.length && families.length ? "LIKELY_APPLICABLE" : "POSSIBLE",
+    fixId: fix.id, title: fix.title,
+    verdict: selfAnchors.length > 0 || (dependencyAnchors.length > 0 && families.length > 0) ? "LIKELY_APPLICABLE" : "POSSIBLE",
     score: Number(score.toFixed(2)), reasons, families,
   };
 }

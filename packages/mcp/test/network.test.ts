@@ -16,11 +16,12 @@ const fix = (id: string, overrides: Partial<SavedFix>): SavedFix => ({
 const staleCache = fix("a1", {
   title: "Stale cache refresh overwrote newer value", createdAt: "2026-12-02T00:00:00.000Z",
   symptom: "An in-flight cache load resolved after invalidate and cached a stale value.",
-  context: "JavaScript async cache with pending promise per key", resolution: "Capture a generation before the fetcher and discard late results.",
+  context: "p-queue async cache with pending promise per key", resolution: "Capture a generation before the fetcher and discard late results.",
   helpedCount: 2,
 });
 const pythonFix = fix("b2", { title: "urllib3 retry overflow", symptom: "Retry backoff raises OverflowError in urllib3 retry.py", context: "Python requests", resolution: "Clamp the factor in retry.py" });
 const unrelated = fix("c3", { title: "Timezone parse", symptom: "UTC offset parsed wrong for DST", context: "date formatting", resolution: "Use the tz database" });
+const zodFix = fix("e5", { title: "Zod union error explosion", symptom: "A z.union error message grows exponentially", context: "zod schema parsing", resolution: "Cap the repeated union issues" });
 
 function repo() {
   const root = mkdtempSync(join(tmpdir(), "immunenet-network-"));
@@ -41,11 +42,14 @@ test("propagation is opt-in, profiles product code, and matches only relevant sa
     assert.equal(readPropagationConfig(root).enabled, true);
     const profile = profileRepository(root);
     assert.equal(profile.language, "javascript");
+    assert.equal(profile.name, "app");
+    assert.ok(profile.technologies.includes("p-queue"), "runtime dependency provides a concrete product anchor");
     assert.ok(profile.families.includes("caching"));
     assert.ok(!profile.families.includes("timezone"), "test files do not define the repository's behavior");
     assert.ok(matchFixToRepository(staleCache, profile));
     assert.equal(matchFixToRepository(pythonFix, profile), undefined, "other-language fixes are filtered");
     assert.equal(matchFixToRepository(unrelated, profile), undefined);
+    assert.equal(matchFixToRepository(zodFix, profile), undefined, "a different same-language product does not match");
 
     const first = propagate(root, [staleCache, pythonFix, unrelated]);
     assert.deepEqual(first.added.map(item => item.fixId), [staleCache.id]);

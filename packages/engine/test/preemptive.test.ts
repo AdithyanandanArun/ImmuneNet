@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { analyzeImplementationRequest, detectProtectedCapabilityChanges, type PreemptiveCandidate } from "../src/preemptive.ts";
+import { analyzeImplementationRequest, detectLanguages, detectProtectedCapabilityChanges, detectTechnologies, type PreemptiveCandidate } from "../src/preemptive.ts";
 import type { ImmunityLockV2 } from "../src/immunity-memory.ts";
 
 const hash = (char: string) => `sha256:${char.repeat(64)}`;
@@ -18,7 +18,7 @@ const candidates: PreemptiveCandidate[] = [
     id: "stale-cache",
     title: "Dashboard shows stale counts",
     symptom: "Dashboard keeps old counts after a mutation",
-    context: "memoized query results with a TTL",
+    context: "React Query memoized query results with a TTL",
     resolution: "Invalidate the cache key on every successful write before resolving.",
     verification: { check: "Write then read; assert the read reflects the write." },
   },
@@ -40,9 +40,9 @@ const candidates: PreemptiveCandidate[] = [
   },
 ];
 
-const request = "Add concurrent dashboard data loader with caching and abort support";
+const request = "Add a concurrent p-queue React Query dashboard loader with caching and abort support";
 
-test("an implementation request matches the remembered failures in its behavioral families", () => {
+test("an implementation request matches remembered failures in its behavioral families", () => {
   const { matched, promptInjection } = analyzeImplementationRequest(request, candidates);
   assert.deepEqual(matched.map((item) => item.id), ["queue-abort", "stale-cache"]);
   assert.equal(matched[0]?.family, "concurrency");
@@ -52,6 +52,34 @@ test("an implementation request matches the remembered failures in its behaviora
   assert.ok((matched[0]?.score ?? 0) > (matched[1]?.score ?? 0));
   assert.ok(promptInjection.length > 0);
   assert.ok(!matched.some((item) => item.id === "cookie-redirect"), "unrelated family does not match");
+});
+
+test("generic behavioral overlap without a concrete product is not enough", () => {
+  const generic: PreemptiveCandidate[] = [{
+    id: "generic-cache",
+    title: "Caching layer returns stale values",
+    symptom: "Cached values are stale after a concurrent write",
+    context: "caching with concurrent readers and writers",
+    resolution: "Invalidate the cache entry on every successful write.",
+    verification: { check: "Write then read and assert the fresh value." },
+  }, ...Array.from({ length: 6 }, (_, index): PreemptiveCandidate => ({
+    id: `filler-${index}`,
+    title: `Unrelated formatting fix ${index}`,
+    symptom: "Whitespace and label formatting",
+    context: "documentation and copy edits",
+    resolution: "Adjust the wording and indentation.",
+    verification: { check: "Read the rendered page." },
+  }))];
+  const result = analyzeImplementationRequest("Add caching with concurrent readers and writers", generic);
+  assert.deepEqual(result, { matched: [], promptInjection: "" });
+});
+
+test("concrete technologies and languages are detected, and languages gate matches", () => {
+  assert.deepEqual([...detectTechnologies("Use axios with a retry loop")], ["axios"]);
+  assert.ok(detectLanguages("pip install requests").has("python"));
+  const pythonRequest = "Add caching to our Python service";
+  const result = analyzeImplementationRequest(pythonRequest, candidates);
+  assert.ok(!result.matched.some((item) => item.id === "stale-cache"));
 });
 
 test("the prompt injection is compact, bulleted, and carries constraints with checks", () => {
@@ -76,7 +104,7 @@ test("the prompt injection stays within 500 characters even with long remembered
     id: `long-${index}`,
     title: `Concurrent cache abort failure ${index}`,
     symptom: "Concurrent cache abort race ".repeat(10),
-    context: "concurrency caching abort ".repeat(10),
+    context: "p-queue React Query concurrency caching abort ".repeat(10),
     resolution: `Guard concurrent cache writes against abort race number ${index}. ${"Detail ".repeat(60)}`,
     verification: { check: `Run abort race ${index} under concurrency and assert consistent cache state. ${"x".repeat(200)}` },
   }));
