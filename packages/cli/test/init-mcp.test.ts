@@ -72,14 +72,14 @@ test("init --mcp --client writes the provider's MCP config and guidance", async 
     }
 
     assert.deepEqual(JSON.parse(await readFile(join(directory, ".mcp.json"), "utf8")), {
-      mcpServers: { immunenet: { command: "immunenet", args: ["mcp"] } },
+      mcpServers: { immunenet: { command: "immunenet", args: ["mcp", "--lean"] } },
     });
     assert.deepEqual(JSON.parse(await readFile(join(directory, ".cursor/mcp.json"), "utf8")), {
-      mcpServers: { immunenet: { command: "immunenet", args: ["mcp"] } },
+      mcpServers: { immunenet: { command: "immunenet", args: ["mcp", "--lean"] } },
     });
     assert.match(await readFile(join(directory, ".codex/config.toml"), "utf8"), /\[mcp_servers\.immunenet\]/);
     assert.deepEqual(JSON.parse(await readFile(join(directory, "opencode.json"), "utf8")), {
-      mcp: { servers: { immunenet: { type: "local", command: ["immunenet", "mcp"], enabled: true } } },
+      mcp: { servers: { immunenet: { type: "local", command: ["immunenet", "mcp", "--lean"], enabled: true } } },
     });
   });
 });
@@ -123,7 +123,7 @@ test("OpenCode config merges unrelated keys without clobbering them", async () =
     assert.equal(merged.theme, "dark");
     assert.deepEqual(merged.plugin, ["opencode-example"]);
     assert.deepEqual(merged.mcp.servers.github, original.mcp.servers.github);
-    assert.deepEqual(merged.mcp.servers.immunenet, { type: "local", command: ["immunenet", "mcp"], enabled: true });
+    assert.deepEqual(merged.mcp.servers.immunenet, { type: "local", command: ["immunenet", "mcp", "--lean"], enabled: true });
 
     const before = await readFile(join(directory, "opencode.json"), "utf8");
     assert.equal((await initMcpOnboarding(directory, "opencode")).output.files[0]?.status, "unchanged");
@@ -196,7 +196,7 @@ test("Codex config inserts notify before existing tables and preserves other set
     const outcome = await initMcpOnboarding(directory, "codex", { hooks: true });
     assert.equal(outcome.exitCode, 0);
     const text = await readFile(join(directory, ".codex/config.toml"), "utf8");
-    assert.equal(text, 'model = "gpt-5"\nnotify = ["node", ".immunenet/hooks/codex-hook.mjs"]\n\n[profiles.review]\nmodel = "o4"\n\n[mcp_servers.immunenet]\ncommand = "immunenet"\nargs = ["mcp"]\n');
+    assert.equal(text, 'model = "gpt-5"\nnotify = ["node", ".immunenet/hooks/codex-hook.mjs"]\n\n[profiles.review]\nmodel = "o4"\n\n[mcp_servers.immunenet]\ncommand = "immunenet"\nargs = ["mcp", "--lean"]\n');
 
     const before = text;
     assert.equal((await initMcpOnboarding(directory, "codex", { hooks: true })).exitCode, 0);
@@ -240,7 +240,7 @@ test("OpenCode accepts the generated opencode.json and exposes the server", { sk
       mcp?: { immunenet?: { type?: string; command?: string[]; enabled?: boolean } };
     };
     assert.equal(config.mcp?.immunenet?.type, "local");
-    assert.deepEqual(config.mcp?.immunenet?.command, ["immunenet", "mcp"]);
+    assert.deepEqual(config.mcp?.immunenet?.command, ["immunenet", "mcp", "--lean"]);
     assert.equal(config.mcp?.immunenet?.enabled, true);
   });
 });
@@ -256,5 +256,42 @@ test("inspectAgentConfig reports missing, configured, and hook-installed files",
     assert.equal((await initMcpOnboarding(directory, "all", { hooks: true })).exitCode, 0);
     const installed = await inspectAgentConfig(directory);
     assert.ok(installed.every((report) => report.state.kind === "ok"), JSON.stringify(installed));
+  });
+});
+
+test("init --mcp upgrades entries written before the lean profile without reporting a conflict", async () => {
+  await withRepository(async (directory) => {
+    await writeFile(join(directory, ".mcp.json"), `${JSON.stringify({
+      mcpServers: { github: { command: "gh-mcp" }, immunenet: { command: "immunenet", args: ["mcp"] } },
+    }, null, 2)}\n`);
+    await mkdir(join(directory, ".codex"), { recursive: true });
+    await writeFile(join(directory, ".codex/config.toml"), 'model = "gpt-5"\n\n[mcp_servers.immunenet]\ncommand = "immunenet"\nargs = ["mcp"]\n');
+    await writeFile(join(directory, "opencode.json"), `${JSON.stringify({
+      mcp: { servers: { immunenet: { type: "local", command: ["immunenet", "mcp"], enabled: true } } },
+    }, null, 2)}\n`);
+
+    const legacy = await inspectAgentConfig(directory);
+    for (const report of legacy.filter((item) => !item.optional && /\.mcp\.json|config\.toml|opencode\.json/.test(item.path))) {
+      assert.equal(report.state.kind, "incomplete", report.path);
+    }
+
+    const outcome = await initMcpOnboarding(directory, "all");
+    assert.equal(outcome.exitCode, 0, JSON.stringify(outcome.output.files));
+    const statusOf = (suffix: string) => outcome.output.files.find((file) => file.path.endsWith(suffix))?.status;
+    assert.equal(statusOf(".mcp.json"), "updated");
+    assert.equal(statusOf("config.toml"), "updated");
+    assert.equal(statusOf("opencode.json"), "updated");
+
+    const mcp = JSON.parse(await readFile(join(directory, ".mcp.json"), "utf8"));
+    assert.deepEqual(mcp.mcpServers.immunenet, { command: "immunenet", args: ["mcp", "--lean"] });
+    assert.deepEqual(mcp.mcpServers.github, { command: "gh-mcp" });
+    const toml = await readFile(join(directory, ".codex/config.toml"), "utf8");
+    assert.equal(toml, 'model = "gpt-5"\n\n[mcp_servers.immunenet]\ncommand = "immunenet"\nargs = ["mcp", "--lean"]\n');
+    const opencode = JSON.parse(await readFile(join(directory, "opencode.json"), "utf8"));
+    assert.deepEqual(opencode.mcp.servers.immunenet, { type: "local", command: ["immunenet", "mcp", "--lean"], enabled: true });
+
+    const upgraded = await inspectAgentConfig(directory);
+    assert.ok(upgraded.filter((report) => !report.optional).every((report) => report.state.kind === "ok"), JSON.stringify(upgraded));
+    assert.equal((await initMcpOnboarding(directory, "all")).exitCode, 0);
   });
 });

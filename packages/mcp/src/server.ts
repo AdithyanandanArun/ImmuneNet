@@ -4,8 +4,25 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 import { fixInstructions, registerFixTools } from "./fix-tools.ts";
+import { toolResponse } from "./tool-response.ts";
 
-export async function startMcpServer(): Promise<void> {
+export const MCP_USAGE = "Usage: immunenet mcp [--lean]";
+
+/**
+ * Parses `immunenet mcp` arguments. `--lean` (or IMMUNENET_MCP_PROFILE=lean) registers only the coding-agent tools
+ * and returns text-only results; with neither, the default profile is unchanged.
+ */
+export function parseMcpOptions(argv: readonly string[]): { lean: boolean } {
+  let lean = process.env.IMMUNENET_MCP_PROFILE === "lean";
+  for (const arg of argv) {
+    if (arg !== "--lean") throw new Error(MCP_USAGE);
+    lean = true;
+  }
+  return { lean };
+}
+
+export async function startMcpServer(argv: readonly string[] = []): Promise<void> {
+  const { lean } = parseMcpOptions(argv);
   const paths = z.array(z.string().min(1).max(4096)).max(25)
     .parse(JSON.parse(process.env.IMMUNENET_MCP_MANIFESTS ?? "[]"));
   let manifests: Awaited<ReturnType<typeof import("@immunenet/protocol").parseManifest>>[] = [];
@@ -21,12 +38,8 @@ export async function startMcpServer(): Promise<void> {
   const lockFile = approvedPath ? resolve(approvedPath) : undefined;
 
   const server = new McpServer({ name: "immunenet", version: "0.1.0" }, { instructions: fixInstructions });
-  server.server.onclose = registerFixTools(server);
-  const result = (value: object, isError = false) => ({
-    isError,
-    structuredContent: value,
-    content: [{ type: "text" as const, text: JSON.stringify(value) }],
-  });
+  server.server.onclose = registerFixTools(server, { lean });
+  const result = (value: object, isError = false) => toolResponse(value, isError, lean);
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
   if (paths.length > 0 || Boolean(lockFile) || process.env.IMMUNENET_MCP_ALL_TOOLS === "1") server.registerTool("discover_vaccines", {
@@ -84,4 +97,4 @@ export async function startMcpServer(): Promise<void> {
   }
 }
 
-if (import.meta.main) await startMcpServer();
+if (import.meta.main) await startMcpServer(process.argv.slice(2));

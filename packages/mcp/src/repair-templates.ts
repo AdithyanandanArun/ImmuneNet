@@ -7,6 +7,106 @@ export type TemplateApplication = {
   templateVersion: string;
 };
 
+type DiffOp = { kind: " " | "-" | "+"; line: string };
+// Cap on the LCS table so a pathological input cannot allocate an unbounded matrix; larger changes become one hunk.
+const MAX_LCS_CELLS = 4_000_000;
+
+function diffLines(before: readonly string[], after: readonly string[]): DiffOp[] {
+  let prefix = 0;
+  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1;
+  let suffixB = before.length;
+  let suffixA = after.length;
+  while (suffixB > prefix && suffixA > prefix && before[suffixB - 1] === after[suffixA - 1]) {
+    suffixB -= 1;
+    suffixA -= 1;
+  }
+  const ops: DiffOp[] = before.slice(0, prefix).map((line) => ({ kind: " ", line }));
+  const a = before.slice(prefix, suffixB);
+  const b = after.slice(prefix, suffixA);
+  const rows = a.length + 1;
+  const cols = b.length + 1;
+  if (rows * cols > MAX_LCS_CELLS) {
+    for (const line of a) ops.push({ kind: "-", line });
+    for (const line of b) ops.push({ kind: "+", line });
+  } else {
+    // lcs[i * cols + j] is the longest common subsequence of a[i..] and b[j..].
+    const lcs = new Uint32Array(rows * cols);
+    for (let i = a.length - 1; i >= 0; i -= 1) {
+      for (let j = b.length - 1; j >= 0; j -= 1) {
+        lcs[i * cols + j] = a[i] === b[j] ? lcs[(i + 1) * cols + j + 1]! + 1 : Math.max(lcs[(i + 1) * cols + j]!, lcs[i * cols + j + 1]!);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) {
+        ops.push({ kind: " ", line: a[i]! });
+        i += 1;
+        j += 1;
+      } else if (lcs[(i + 1) * cols + j]! >= lcs[i * cols + j + 1]!) {
+        ops.push({ kind: "-", line: a[i]! });
+        i += 1;
+      } else {
+        ops.push({ kind: "+", line: b[j]! });
+        j += 1;
+      }
+    }
+    for (; i < a.length; i += 1) ops.push({ kind: "-", line: a[i]! });
+    for (; j < b.length; j += 1) ops.push({ kind: "+", line: b[j]! });
+  }
+  for (const line of before.slice(suffixB)) ops.push({ kind: " ", line });
+  return ops;
+}
+
+/**
+ * Compact unified diff between two source texts: `@@ -a,b +c,d @@` hunks with `contextLines` of unchanged context.
+ * Returns an empty string when the texts are identical. Only the changed regions appear, never the whole file.
+ */
+export function buildUnifiedDiff(before: string, after: string, contextLines = 2): string {
+  const split = (text: string) => {
+    const lines = text.split("\n");
+    if (lines[lines.length - 1] === "") lines.pop();
+    return lines;
+  };
+  const ops = diffLines(split(before), split(after));
+  const keep = new Array<boolean>(ops.length).fill(false);
+  ops.forEach((op, index) => {
+    if (op.kind === " ") return;
+    for (let k = Math.max(0, index - contextLines); k <= Math.min(ops.length - 1, index + contextLines); k += 1) keep[k] = true;
+  });
+  if (!keep.some(Boolean)) return "";
+  // Line numbers consumed before each op: old side counts context and removals, new side counts context and additions.
+  const oldBefore: number[] = [];
+  const newBefore: number[] = [];
+  let oldCount = 0;
+  let newCount = 0;
+  for (const op of ops) {
+    oldBefore.push(oldCount);
+    newBefore.push(newCount);
+    if (op.kind !== "+") oldCount += 1;
+    if (op.kind !== "-") newCount += 1;
+  }
+  const out = ["--- source", "+++ patched"];
+  for (let start = 0; start < ops.length;) {
+    if (!keep[start]) {
+      start += 1;
+      continue;
+    }
+    let end = start;
+    while (end < ops.length && keep[end]) end += 1;
+    const hunk = ops.slice(start, end);
+    const oldLines = hunk.filter((op) => op.kind !== "+").length;
+    const newLines = hunk.filter((op) => op.kind !== "-").length;
+    // An empty side is reported at the line before the hunk, as unified diff tools do.
+    const oldStart = oldLines ? oldBefore[start]! + 1 : oldBefore[start]!;
+    const newStart = newLines ? newBefore[start]! + 1 : newBefore[start]!;
+    out.push(`@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`);
+    for (const op of hunk) out.push(`${op.kind}${op.line}`);
+    start = end;
+  }
+  return `${out.join("\n")}\n`;
+}
+
 export type RepairTemplate = {
   id: string;
   version: "1.0.0";
@@ -39,7 +139,8 @@ function makeTemplate(rule: Rule): RepairTemplate {
       const patchedSource = replace(source, found);
       if (!patchedSource || patchedSource === source) return failure("Template could not produce a safe patch.");
       const marked = `${patchedSource}\n/* immunenet-template:${template.id}:${template.version} */\n`;
-      return { applied: true, patchedSource: marked, diffPreview: `--- source\n+++ patched\n${marked.slice(0, 1200)}`, templateId: template.id, templateVersion: template.version };
+      // The preview compares the real code change only; the idempotence marker is appended to patchedSource alone.
+      return { applied: true, patchedSource: marked, diffPreview: buildUnifiedDiff(source, patchedSource), templateId: template.id, templateVersion: template.version };
     },
   };
 }

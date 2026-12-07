@@ -221,3 +221,92 @@ test("search_fixes rejects a Python urllib3 fix for a JavaScript repo (cross-lan
     else process.env.IMMUNENET_FIX_DB = prevDb;
   }
 });
+
+function leanServerEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !/^(IMMUNENET_(FIX_DB|API_URL|API_TOKEN|MCP_)|SIE_)/.test(key)) env[key] = value;
+  }
+  return env;
+}
+
+test("immunenet mcp --lean registers exactly the coding-agent tools in a small schema", async () => {
+  const serverPath = fileURLToPath(new URL("../src/server.ts", import.meta.url));
+  const client = new Client({ name: "lean-schema-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [serverPath, "--lean"], env: leanServerEnv() }));
+  try {
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(tool => tool.name).sort(), ["check_protected_changes", "save_fix", "search_fixes"]);
+    assert.ok(JSON.stringify(tools).length <= 1400, `lean tools/list is ${JSON.stringify(tools).length} characters`);
+  } finally {
+    await client.close();
+  }
+});
+
+test("immunenet mcp --lean returns text-only search results that stay compact on the Hono fixture", async () => {
+  const serverPath = fileURLToPath(new URL("../src/server.ts", import.meta.url));
+  const honoRepo = fileURLToPath(new URL("../../../fixtures/bench/hono-sse-retry-injection/repo", import.meta.url));
+  const client = new Client({ name: "lean-search-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [serverPath, "--lean"], env: leanServerEnv() }));
+  try {
+    const response = await client.callTool({ name: "search_fixes", arguments: { symptom: "SSE retry field allows CR or LF line injection", repoPath: honoRepo } });
+    assert.equal("structuredContent" in response, false, "lean responses carry only content[0].text");
+    assert.equal(response.content.length, 1);
+    const value = JSON.parse((response.content[0] as { text: string }).text) as {
+      action: string; search: { tier: string; timing: { totalMs: number } };
+      candidates: Array<{ executionPath: string; symptom?: string; verification?: unknown; similarity?: unknown; applicability?: unknown; deterministicPatch?: { diffPreview: string } }>;
+      repoContext: { targetFiles: Array<{ path: string; complete?: boolean }>; files?: string[]; note?: string };
+    };
+    assert.equal(value.action, "APPLY_AND_VERIFY");
+    assert.equal(value.search.tier, "L1");
+    assert.equal(typeof value.search.timing.totalMs, "number");
+    assert.equal(value.candidates[0]?.executionPath, "EXACT_VERIFIED_REUSE");
+    for (const dropped of ["symptom", "verification", "similarity", "applicability"] as const) {
+      assert.equal(value.candidates[0]?.[dropped], undefined, dropped);
+    }
+    assert.match(value.candidates[0]!.deterministicPatch!.diffPreview, /^@@ -\d+,\d+ \+\d+,\d+ @@$/m);
+    assert.deepEqual(value.repoContext.targetFiles.map(file => file.path), ["src/sse.js"]);
+    assert.equal(value.repoContext.targetFiles[0]?.complete, true);
+    assert.ok(value.repoContext.files?.includes("src/sse.js"));
+    assert.match(value.repoContext.note ?? "", /ignore upstream/i);
+    const text = (response.content[0] as { text: string }).text;
+    assert.ok(text.length < 3_000, `lean Hono search text is ${text.length} characters`);
+  } finally {
+    await client.close();
+  }
+});
+
+test("the lean profile flag accepts only --lean or IMMUNENET_MCP_PROFILE=lean", async () => {
+  const { parseMcpOptions } = await import("../src/server.ts");
+  const previous = process.env.IMMUNENET_MCP_PROFILE;
+  try {
+    delete process.env.IMMUNENET_MCP_PROFILE;
+    assert.deepEqual(parseMcpOptions([]), { lean: false });
+    assert.deepEqual(parseMcpOptions(["--lean"]), { lean: true });
+    assert.throws(() => parseMcpOptions(["--verbose"]), /Usage: immunenet mcp \[--lean\]/);
+    process.env.IMMUNENET_MCP_PROFILE = "lean";
+    assert.deepEqual(parseMcpOptions([]), { lean: true });
+  } finally {
+    if (previous === undefined) delete process.env.IMMUNENET_MCP_PROFILE;
+    else process.env.IMMUNENET_MCP_PROFILE = previous;
+  }
+});
+
+test("deterministic diff previews are compact unified hunks without the idempotence marker", async () => {
+  const { findRepairTemplate } = await import("../src/repair-templates.ts");
+  const source = "function coerce(val) {\n return Boolean(val);\n}\nexport { coerce };\n";
+  const applied = findRepairTemplate("string-false-boolean-option")!.applyDeterministic(source, "boolean.js");
+  assert.equal(applied.applied, true);
+  assert.equal(applied.diffPreview, [
+    "--- source",
+    "+++ patched",
+    "@@ -1,4 +1,4 @@",
+    " function coerce(val) {",
+    "- return Boolean(val);",
+    "+ return val === 'true' ? true : val === 'false' ? false : Boolean(val);",
+    " }",
+    " export { coerce };",
+    "",
+  ].join("\n"));
+  assert.match(applied.patchedSource!, /immunenet-template:string-false-boolean-option:1\.0\.0/, "patchedSource keeps the marker");
+});

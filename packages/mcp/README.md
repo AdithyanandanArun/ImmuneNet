@@ -23,7 +23,7 @@ npm run pack:cli
 npm install -g ./dist/immunenet-0.2.0.tgz
 ```
 
-Setup registers the installed `immunenet mcp` command and adds project debugging guidance for Claude Code, Codex, and Cursor. Use `--client claude`, `--client codex`, or `--client cursor` to configure one client. Reload the project, trust its configuration in your client, and make sure the client can find the executable on its `PATH`.
+Setup registers the installed `immunenet mcp --lean` command and adds project debugging guidance for Claude Code, Codex, and Cursor. The lean profile exposes only `search_fixes`, `save_fix`, and `check_protected_changes`, and returns each result once as text. Run `immunenet mcp` without `--lean` for the full tool set with structured results, or set `IMMUNENET_MCP_ALL_TOOLS=1` to add the other tools to the lean profile. Entries written by earlier versions as `immunenet mcp` are upgraded by `init --mcp`. Use `--client claude`, `--client codex`, or `--client cursor` to configure one client. Reload the project, trust its configuration in your client, and make sure the client can find the executable on its `PATH`.
 
 Add `--hooks` with `--client claude` or the default `all` to also add optional Claude Code hooks to `.claude/settings.json`. A `PostToolUse` hook for `Bash` nudges the agent to call `search_fixes` after a test or check command, and to report or save a fix after it passes. A `UserPromptSubmit` hook nudges the same behavior when a prompt describes a bug or failure. The hooks only add context and never block a command. Existing settings and hooks are preserved. If an ImmuneNet hook with different settings already exists, init reports a conflict and leaves the file unchanged.
 

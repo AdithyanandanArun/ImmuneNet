@@ -49,7 +49,8 @@ test("template application requires a reproduced regression and rolls back faile
     const preview = await tryDeterministicRepair({ templateId: cases[2]![0], source, filePath: file, reproduce: async () => true });
     assert.equal(preview.applied, true);
     assert.equal(preview.path, "TRANSFERABLE_ADAPT");
-    assert.match(preview.diffPreview!, /immunenet-template/);
+    assert.match(preview.diffPreview!, /^@@ -\d+,\d+ \+\d+,\d+ @@$/m);
+    assert.doesNotMatch(preview.diffPreview!, /immunenet-template/, "the preview shows the code change, not the idempotence marker");
     const verified = await tryDeterministicRepair({ templateId: cases[2]![0], source, filePath: file, dryRun: false, reproduce: async () => true, verify: async () => true });
     assert.equal(verified.path, "EXACT_VERIFIED_REUSE");
     assert.equal(verified.frontierTokensNeeded, "zero");

@@ -26,18 +26,33 @@ export interface OnboardingOptions {
 }
 
 const SERVER = "immunenet";
-const SERVER_ENTRY = { command: "immunenet", args: ["mcp"] };
-const OPENCODE_SERVER_ENTRY = { type: "local", command: ["immunenet", "mcp"], enabled: true };
+// `--lean` registers only the coding-agent tools and returns text-only results. Entries written by earlier
+// versions (plain `mcp`) still work, so init upgrades them in place rather than reporting a conflict.
+const SERVER_ENTRY = { command: "immunenet", args: ["mcp", "--lean"] };
+const LEGACY_SERVER_ENTRY = { command: "immunenet", args: ["mcp"] };
+const OPENCODE_SERVER_ENTRY = { type: "local", command: ["immunenet", "mcp", "--lean"], enabled: true };
+const LEGACY_OPENCODE_SERVER_ENTRY = { type: "local", command: ["immunenet", "mcp"], enabled: true };
 
 const TOML_HEADER = `[mcp_servers.${SERVER}]`;
-const TOML_BODY = [`command = "immunenet"`, `args = ["mcp"]`];
+const TOML_BODY = [`command = "immunenet"`, `args = ["mcp", "--lean"]`];
+const TOML_LEGACY_BODY = [`command = "immunenet"`, `args = ["mcp"]`];
 const TOML_SECTION = `${[TOML_HEADER, ...TOML_BODY].join("\n")}\n`;
 // Matches any line that names the ImmuneNet server entry in TOML, whether as a table, subtable, or key.
 const TOML_REFERENCE = /^\s*(\[\s*mcp_servers\s*\.\s*"?immunenet"?\s*[.\]]|mcp_servers\s*\.\s*"?immunenet"?\s*[.=]|"?immunenet"?\s*=)/;
 
 const BEGIN = "<!-- immunenet:fix-memory:begin -->";
 const END = "<!-- immunenet:fix-memory:end -->";
+// Turn-disciplined: each rule saves a tool call or a re-read that costs the agent a model turn.
 const GUIDANCE = [
+  "## ImmuneNet fix memory",
+  "- Bug: call `search_fixes` once first (`symptom`, `repoPath`). Skip ls, rg, and git status.",
+  "- `complete: true` targetFiles are whole files: edit directly, no re-read.",
+  "- `APPLY_AND_VERIFY`: patch the local target (`deterministicPatch.diffPreview`), ignore upstream paths, run `testCommand` once. No `save_fix` or `report_fix_outcome` on success.",
+  "- `NO_MATCH`: patch from targetFiles, verify once. `save_fix` only for novel reusable root causes.",
+  "- `check_protected_changes` only if `repoContext.protectedPaths` exists.",
+].join("\n");
+// Guidance written by earlier versions; an existing rule file with exactly this text is upgraded, not a conflict.
+const LEGACY_GUIDANCE = [
   "## ImmuneNet fix memory",
   "",
   "On a bug task, call `search_fixes` once with a crisp symptom and `repoPath`.",
@@ -47,15 +62,17 @@ const GUIDANCE = [
   "Omit secrets, credentials, raw logs, and unrelated work. If search is unavailable, continue normally and say so.",
 ].join("\n");
 const MARKDOWN_BLOCK = [BEGIN, GUIDANCE, END].join("\n");
-const CURSOR_RULE = [
+const cursorRule = (guidance: string) => [
   "---",
   "description: ImmuneNet fix memory for ordinary functional bugs",
   "alwaysApply: true",
   "---",
   "",
-  GUIDANCE,
+  guidance,
   "",
 ].join("\n");
+const CURSOR_RULE = cursorRule(GUIDANCE);
+const LEGACY_CURSOR_RULE = cursorRule(LEGACY_GUIDANCE);
 
 // Optional Claude Code hooks. Each is a shell command that reads the hook payload from stdin, prints a
 // nudge as additionalContext only when the event looks relevant, and always exits 0 so it never blocks work.
@@ -143,9 +160,10 @@ function planJsonServer(current: string | undefined): Plan {
   const servers: unknown = "mcpServers" in document ? document.mcpServers : {};
   if (!isObject(servers)) return conflict("mcpServers is not an object", true);
   if (Object.hasOwn(servers, SERVER)) {
-    return isDeepStrictEqual(servers[SERVER], SERVER_ENTRY)
-      ? unchanged
-      : conflict(`mcpServers.${SERVER} already exists with different settings`);
+    if (isDeepStrictEqual(servers[SERVER], SERVER_ENTRY)) return unchanged;
+    if (!isDeepStrictEqual(servers[SERVER], LEGACY_SERVER_ENTRY)) {
+      return conflict(`mcpServers.${SERVER} already exists with different settings`);
+    }
   }
   return write(`${JSON.stringify({ ...document, mcpServers: { ...servers, [SERVER]: SERVER_ENTRY } }, null, 2)}\n`);
 }
@@ -192,14 +210,21 @@ function planToml(current: string | undefined): Plan {
   }
   const start = lines.findIndex((line) => line.trim() === TOML_HEADER);
   const body: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    const trimmed = line.trim();
+  let argsLine = -1;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const trimmed = lines[index]!.trim();
     if (trimmed.startsWith("[")) break;
-    if (trimmed && !trimmed.startsWith("#")) body.push(trimmed);
+    if (trimmed && !trimmed.startsWith("#")) {
+      body.push(trimmed);
+      if (/^args\s*=/.test(trimmed)) argsLine = index;
+    }
   }
-  return isDeepStrictEqual(body, TOML_BODY)
-    ? unchanged
-    : conflict(`${TOML_HEADER} already exists with different settings`);
+  if (isDeepStrictEqual(body, TOML_BODY)) return unchanged;
+  if (isDeepStrictEqual(body, TOML_LEGACY_BODY) && argsLine !== -1) {
+    const next = lines.map((line, index) => (index === argsLine ? `${line.slice(0, line.indexOf("args"))}${TOML_BODY[1]}` : line));
+    return write(next.join("\n"));
+  }
+  return conflict(`${TOML_HEADER} already exists with different settings`);
 }
 
 const clean = (line: string) => line.replace(/\r$/, "").trim();
@@ -222,7 +247,8 @@ function planMarkdown(current: string | undefined): Plan {
 
 function planCursorRule(current: string | undefined): Plan {
   if (current === undefined) return write(CURSOR_RULE);
-  return current === CURSOR_RULE ? unchanged : conflict("rule file exists with different content");
+  if (current === CURSOR_RULE) return unchanged;
+  return current === LEGACY_CURSOR_RULE ? write(CURSOR_RULE) : conflict("rule file exists with different content");
 }
 
 function planOpenCodeConfig(current: string | undefined): Plan {
@@ -232,16 +258,19 @@ function planOpenCodeConfig(current: string | undefined): Plan {
   const mcp: unknown = "mcp" in document ? document.mcp : {};
   if (!isObject(mcp)) return conflict("mcp is not an object", true);
   if (Object.hasOwn(mcp, SERVER)) {
-    return isDeepStrictEqual(mcp[SERVER], OPENCODE_SERVER_ENTRY)
-      ? unchanged
-      : conflict(`mcp.${SERVER} already exists with different settings`);
+    if (isDeepStrictEqual(mcp[SERVER], OPENCODE_SERVER_ENTRY)) return unchanged;
+    if (!isDeepStrictEqual(mcp[SERVER], LEGACY_OPENCODE_SERVER_ENTRY)) {
+      return conflict(`mcp.${SERVER} already exists with different settings`);
+    }
+    return write(`${JSON.stringify({ ...document, mcp: { ...mcp, [SERVER]: OPENCODE_SERVER_ENTRY } }, null, 2)}\n`);
   }
   const servers: unknown = "servers" in mcp ? mcp.servers : {};
   if (!isObject(servers)) return conflict("mcp.servers is not an object", true);
   if (Object.hasOwn(servers, SERVER)) {
-    return isDeepStrictEqual(servers[SERVER], OPENCODE_SERVER_ENTRY)
-      ? unchanged
-      : conflict(`mcp.servers.${SERVER} already exists with different settings`);
+    if (isDeepStrictEqual(servers[SERVER], OPENCODE_SERVER_ENTRY)) return unchanged;
+    if (!isDeepStrictEqual(servers[SERVER], LEGACY_OPENCODE_SERVER_ENTRY)) {
+      return conflict(`mcp.servers.${SERVER} already exists with different settings`);
+    }
   }
   return write(`${JSON.stringify({
     ...document,

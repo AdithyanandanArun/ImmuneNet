@@ -26,6 +26,7 @@ import { buildImmunityGraph, neighborhood, readDiscoveries, summarizeFamilies } 
 import { readPropagationState } from "./propagation.ts";
 import { locateRepoContext } from "./repo-locator.ts";
 import { listRepairTemplates } from "./repair-templates.ts";
+import { leanSearchCandidate } from "./tool-response.ts";
 
 type DeterministicPatchPreview = { templateId: string; templateVersion: string; filePath: string; diffPreview: string };
 
@@ -51,7 +52,7 @@ export function withDeterministicPreview<T extends { executionPath: string }>(
       if (preview.applied && preview.diffPreview) {
         return {
           ...candidate, executionPath: "EXACT_VERIFIED_REUSE",
-          deterministicPatch: { templateId: preview.templateId, templateVersion: preview.templateVersion, filePath: target.path, diffPreview: preview.diffPreview.slice(0, 500) },
+          deterministicPatch: { templateId: preview.templateId, templateVersion: preview.templateVersion, filePath: target.path, diffPreview: preview.diffPreview },
         };
       }
     }
@@ -94,7 +95,8 @@ function isLoopbackUrl(raw: string | null | undefined): boolean {
   }
 }
 
-export function registerFixTools(server: McpServer) {
+export function registerFixTools(server: McpServer, options: { lean?: boolean } = {}) {
+  const lean = options.lean === true;
   const syncConfig = configureFixSync();
   const database = fixDatabasePath(process.env, syncConfig?.namespace);
   let store: ReturnType<typeof openFixStore> | undefined;
@@ -404,6 +406,7 @@ export function registerFixTools(server: McpServer) {
         const high = Boolean(top && (matches.search.tier === "L0" || (((top.similarity ?? 0) >= 0.78 || (top.rerankScore ?? 0) >= 0.75) && (!second || margin >= 0.08))));
         const compact = (high ? candidates.slice(0, 1) : candidates.slice(0, 3)).map(candidate => {
           const enriched = enrichCandidate(candidate, rawQuery.repoPath);
+          if (lean) return leanSearchCandidate(enriched);
           if (matches.search.provider !== "local-lexical") return enriched;
           return {
             id: enriched.id, title: enriched.title, symptom: enriched.symptom,
@@ -416,8 +419,14 @@ export function registerFixTools(server: McpServer) {
           };
         });
         const locateStart = performance.now();
-        const repoContext = locateRepoContext(rawQuery.repoPath, [query.symptom, query.context, query.rootCause, compact[0]?.title, compact[0]?.rootCause].filter(Boolean).join(" "), { hasCandidates: compact.length > 0 });
-        if (repoContext && high && compact[0]) compact[0] = withDeterministicPreview(compact[0], rawQuery.repoPath, repoContext.targetFiles);
+        const locateText = [query.symptom, query.context, query.rootCause, compact[0]?.title, compact[0]?.rootCause].filter(Boolean).join(" ");
+        let repoContext = locateRepoContext(rawQuery.repoPath, locateText, { hasCandidates: compact.length > 0, compact: lean });
+        if (repoContext && high && compact[0]) {
+          const previewed = withDeterministicPreview(compact[0], rawQuery.repoPath, repoContext.targetFiles);
+          compact[0] = previewed;
+          const patchedPath = previewed.deterministicPatch?.filePath;
+          if (lean && patchedPath) repoContext = locateRepoContext(rawQuery.repoPath, locateText, { hasCandidates: true, compact: true, preferredFile: patchedPath }) ?? repoContext;
+        }
         repoLocateMs = performance.now() - locateStart;
         const totalMs = performance.now() - started;
         const timing = { ...matches.search.timing, totalMs, syncMs: 0, storeMs };
@@ -434,6 +443,7 @@ export function registerFixTools(server: McpServer) {
           const selected = offline.action === "APPLY_AND_VERIFY" ? offline.candidates.slice(0, 1) : offline.candidates;
           const candidates = selected.map(candidate => {
             const enriched = enrichCandidate(candidate, rawQuery.repoPath);
+            if (lean) return leanSearchCandidate(enriched);
             return {
               id: enriched.id, title: enriched.title, symptom: enriched.symptom,
               ...(enriched.rootCause ? { rootCause: enriched.rootCause } : {}),
@@ -444,8 +454,14 @@ export function registerFixTools(server: McpServer) {
             };
           });
           const locateStart = performance.now();
-          const repoContext = locateRepoContext(rawQuery.repoPath, [query.symptom, query.context, query.rootCause, candidates[0]?.title, candidates[0]?.rootCause].filter(Boolean).join(" "), { hasCandidates: candidates.length > 0 });
-          if (repoContext && offline.action === "APPLY_AND_VERIFY" && candidates[0]) candidates[0] = withDeterministicPreview(candidates[0], rawQuery.repoPath, repoContext.targetFiles);
+          const locateText = [query.symptom, query.context, query.rootCause, candidates[0]?.title, candidates[0]?.rootCause].filter(Boolean).join(" ");
+          let repoContext = locateRepoContext(rawQuery.repoPath, locateText, { hasCandidates: candidates.length > 0, compact: lean });
+          if (repoContext && offline.action === "APPLY_AND_VERIFY" && candidates[0]) {
+            const previewed = withDeterministicPreview(candidates[0], rawQuery.repoPath, repoContext.targetFiles);
+            candidates[0] = previewed;
+            const patchedPath = previewed.deterministicPatch?.filePath;
+            if (lean && patchedPath) repoContext = locateRepoContext(rawQuery.repoPath, locateText, { hasCandidates: true, compact: true, preferredFile: patchedPath }) ?? repoContext;
+          }
           repoLocateMs = performance.now() - locateStart;
           const totalMs = performance.now() - started;
           perfChannel.publish({ coldStartMs, dbMs: storeMs, syncMs: 0, hostedInferenceMs: 0, networkTransitMs: 0, repoLocateMs, totalMs });

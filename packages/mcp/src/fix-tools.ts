@@ -1,13 +1,14 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
+import { stripStructuredContent, toolResponse } from "./tool-response.ts";
 
-export const fixInstructions = "For bugs, call search_fixes once with symptom and repoPath. Use returned repoContext.targetFiles (ignore upstream paths from other repos): on APPLY_AND_VERIFY, edit targetFiles directly and run tests without calling save_fix; on NO_MATCH, solve normally and call save_fix only for novel reusable root causes.";
+export const fixInstructions = "Bug tasks: call search_fixes once first with symptom and repoPath; skip ls, rg, and git status. Edit repoContext.targetFiles directly; complete:true means the full file, so do not re-read it. On APPLY_AND_VERIFY, patch the local target (deterministicPatch.diffPreview if given), ignore upstream paths, run testCommand once, and skip save_fix on success. On NO_MATCH, patch and verify; save_fix only for novel reusable root causes.";
+
+/** Tools a coding agent uses. The lean profile registers only these; IMMUNENET_MCP_ALL_TOOLS=1 restores the rest. */
+export const LEAN_TOOL_NAMES = ["search_fixes", "save_fix", "check_protected_changes"] as const;
 
 type ToolHandler = (input: Record<string, unknown>) => any;
 type ToolDefinition = { inputSchema: z.ZodType; handler: ToolHandler };
-const result = (value: object, isError = false) => ({
-  isError, structuredContent: value, content: [{ type: "text" as const, text: JSON.stringify(value) }],
-});
 const text = z.string();
 const inputText = (max: number) => z.string().trim().superRefine((value, context) => {
   if (!value.length || value.length > max || !value.isWellFormed() || value.includes("\u0000")) context.addIssue({ code: "custom", message: "Invalid text input" });
@@ -37,7 +38,8 @@ if (process.env.IMMUNENET_MCP_ALL_TOOLS === "1") {
   tools.immunity_graph = z.strictObject({ repoPath: path.optional(), family: text.optional() });
   tools.discover_failures = z.strictObject({ repoPath: path, scenario: path, seed: z.number().optional(), maxRuns: z.number().optional(), budgetMs: z.number().optional(), correctedRepoPath: path.optional(), emitDir: path.optional() });
 }
-export function registerFixTools(server: McpServer) {
+export function registerFixTools(server: McpServer, options: { lean?: boolean } = {}) {
+  const lean = options.lean === true;
   let implementations: Promise<{ definitions: Map<string, ToolDefinition>; close: () => void }> | undefined;
   function loadImplementations() {
     implementations ??= import("./fix-tools-impl.ts").then(({ registerFixTools }) => {
@@ -53,6 +55,7 @@ export function registerFixTools(server: McpServer) {
   }
   let closed = false;
   for (const [name, inputSchema] of Object.entries(tools)) {
+    if (lean && process.env.IMMUNENET_MCP_ALL_TOOLS !== "1" && !(LEAN_TOOL_NAMES as readonly string[]).includes(name)) continue;
     server.registerTool(name, {
       description: name === "search_fixes" ? "Search fixes."
         : name === "save_fix" ? "Save a verified fix."
@@ -68,17 +71,18 @@ export function registerFixTools(server: McpServer) {
         : "Explore failure variants.",
       inputSchema,
     }, async (input) => {
-      if (closed) return result({ code: "SERVER_CLOSED" }, true);
+      if (closed) return toolResponse({ code: "SERVER_CLOSED" }, true, lean);
       if (name === "search_fixes" && !process.env.IMMUNENET_FIX_DB && !process.env.IMMUNENET_API_URL && !process.env.IMMUNENET_API_TOKEN && !process.env.SIE_BASE_URL && !process.env.SIE_API_KEY && process.env.IMMUNENET_BUNDLED_COMMUNITY !== "0") {
         const { searchOffline } = await import("./offline-search-tool.ts");
-        return searchOffline(input as { symptom?: string; rawError?: string; context?: string; rootCause?: string; repoPath?: string });
+        return searchOffline(input as { symptom?: string; rawError?: string; context?: string; rootCause?: string; repoPath?: string }, { lean });
       }
       const { definitions } = await loadImplementations();
       const implementation = definitions.get(name);
-      if (!implementation) return result({ code: "TOOL_UNAVAILABLE" }, true);
+      if (!implementation) return toolResponse({ code: "TOOL_UNAVAILABLE" }, true, lean);
       const parsed = implementation.inputSchema.safeParse(input);
-      if (!parsed.success) return result({ status: "INVALID_INPUT", code: "TOOL_ARGUMENT_VALIDATION_FAILED" }, true);
-      return await implementation.handler(parsed.data as Record<string, unknown>);
+      if (!parsed.success) return toolResponse({ status: "INVALID_INPUT", code: "TOOL_ARGUMENT_VALIDATION_FAILED" }, true, lean);
+      const response = await implementation.handler(parsed.data as Record<string, unknown>);
+      return lean ? stripStructuredContent(response) : response;
     });
   }
   return () => {

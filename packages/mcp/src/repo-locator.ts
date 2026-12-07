@@ -22,14 +22,33 @@ export type RepoTargetFile = {
   path: string;
   lines: number;
   excerpt: string;
+  /** True when every line of the file is in excerpt (compact mode only). */
+  complete?: boolean;
 };
 
 export type RepoContext = {
   targetFiles: RepoTargetFile[];
+  /** Relative source and test paths (compact mode only), so agents see the layout without listing files. */
+  files?: string[];
   testCommand?: string;
   protectedPaths?: string[];
   note?: string;
 };
+
+export type LocateOptions = {
+  hasCandidates?: boolean;
+  /**
+   * Lean-profile output: at most one target file on NO_MATCH, `complete` and `files` fields, and a short note.
+   * Without it the output keeps the original shape.
+   */
+  compact?: boolean;
+  /** Narrows targetFiles to this one source file (relative path), typically the file a deterministic patch matched. */
+  preferredFile?: string;
+};
+
+const FILE_LIST_LIMIT = 16;
+const MAX_FILE_BYTES = 65_536;
+const COMPACT_NOTE = "Edit local targetFiles directly; ignore upstream paths.";
 
 function tokenize(text: string): string[] {
   const tokens = new Set<string>();
@@ -108,7 +127,7 @@ function readProtectedPaths(root: string): string[] | undefined {
   }
 }
 
-function buildExcerpt(content: string, tokens: readonly string[], budget: number): { lines: number; excerpt: string } {
+function buildExcerpt(content: string, tokens: readonly string[], budget: number): { lines: number; excerpt: string; complete: boolean } {
   const allLines = content.split(/\r?\n/);
   const formatRange = (start: number, end: number) => {
     const out: string[] = [];
@@ -119,11 +138,11 @@ function buildExcerpt(content: string, tokens: readonly string[], budget: number
       out.push(line);
       chars += line.length + 1;
     }
-    return out.join("\n");
+    return { excerpt: out.join("\n"), complete: start === 0 && out.length === allLines.length };
   };
 
   if (allLines.length <= 120 && content.length <= budget - 200) {
-    return { lines: allLines.length, excerpt: formatRange(0, allLines.length) };
+    return { lines: allLines.length, ...formatRange(0, allLines.length) };
   }
 
   let bestLine = 0;
@@ -141,7 +160,7 @@ function buildExcerpt(content: string, tokens: readonly string[], budget: number
   }
   const start = Math.max(0, bestLine - 18);
   const end = Math.min(allLines.length, start + 50);
-  return { lines: allLines.length, excerpt: formatRange(start, end) };
+  return { lines: allLines.length, ...formatRange(start, end) };
 }
 
 /**
@@ -152,7 +171,7 @@ function buildExcerpt(content: string, tokens: readonly string[], budget: number
 export function locateRepoContext(
   repoPath: string | undefined,
   searchText: string,
-  options: { hasCandidates?: boolean } = {},
+  options: LocateOptions = {},
 ): RepoContext | undefined {
   if (!repoPath?.trim()) return undefined;
   const root = resolve(repoPath);
@@ -166,13 +185,17 @@ export function locateRepoContext(
   const { sourceFiles, testFiles } = collectFiles(root, 250);
   const tokens = tokenize(searchText);
   const scored: Array<{ rel: string; score: number; content: string }> = [];
+  // A preferred file must be one of the scanned source files, so the option cannot read arbitrary paths.
+  const preferred = options.compact && options.preferredFile
+    ? sourceFiles.find(rel => rel === options.preferredFile!.replace(/\\/g, "/"))
+    : undefined;
 
-  for (const rel of sourceFiles) {
+  for (const rel of preferred === undefined ? sourceFiles : []) {
     const full = join(root, rel);
     let content: string;
     try {
       const st = statSync(full);
-      if (st.size === 0 || st.size > 65_536) continue;
+      if (st.size === 0 || st.size > MAX_FILE_BYTES) continue;
       content = readFileSync(full, "utf8");
     } catch {
       continue;
@@ -198,10 +221,22 @@ export function locateRepoContext(
     }
   }
 
-  scored.sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
-  const nonBarrel = scored.filter(item => !(/(^|\/)index\.[cm]?[jt]s$/i.test(item.rel) && item.content.length < 300));
-  const pool = nonBarrel.length ? nonBarrel : scored;
-  const picked = pool.slice(0, 3);
+  let picked: Array<{ rel: string; content: string }>;
+  if (preferred !== undefined) {
+    const full = join(root, preferred);
+    let content: string | undefined;
+    try {
+      const size = statSync(full).size;
+      if (size > 0 && size <= MAX_FILE_BYTES) content = readFileSync(full, "utf8");
+    } catch { /* unreadable: no target file */ }
+    picked = content === undefined ? [] : [{ rel: preferred, content }];
+  } else {
+    scored.sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
+    const nonBarrel = scored.filter(item => !(/(^|\/)index\.[cm]?[jt]s$/i.test(item.rel) && item.content.length < 300));
+    // Compact NO_MATCH keeps only the single best file; candidates still list up to three files for review.
+    const maxTargets = options.compact && !options.hasCandidates ? 1 : 3;
+    picked = (nonBarrel.length ? nonBarrel : scored).slice(0, maxTargets);
+  }
   let remainingBudget = 2_400;
   const targetFiles: RepoTargetFile[] = [];
   for (let i = 0; i < picked.length; i++) {
@@ -209,21 +244,23 @@ export function locateRepoContext(
     if (remainingBudget < 400) break;
     const filesLeft = picked.length - i;
     const fileBudget = Math.max(1_200, Math.min(remainingBudget, Math.floor(remainingBudget / filesLeft) + 400));
-    const { lines, excerpt } = buildExcerpt(item.content, tokens, fileBudget);
-    targetFiles.push({ path: item.rel, lines, excerpt });
+    const { lines, excerpt, complete } = buildExcerpt(item.content, tokens, fileBudget);
+    targetFiles.push({ path: item.rel, lines, excerpt, ...(options.compact ? { complete } : {}) });
     remainingBudget -= excerpt.length;
   }
 
   const testCommand = detectTestCommand(root);
   const protectedPaths = readProtectedPaths(root);
   if (!targetFiles.length && !sourceFiles.length && !testCommand) return undefined;
+  const files = options.compact ? [...sourceFiles, ...testFiles].slice(0, FILE_LIST_LIMIT) : [];
 
   return {
     targetFiles,
+    ...(files.length ? { files } : {}),
     ...(testCommand ? { testCommand } : {}),
     ...(protectedPaths ? { protectedPaths } : {}),
     ...(options.hasCandidates
-      ? { note: "Apply the fix to local targetFiles above; ignore upstream file paths mentioned in the fix." }
+      ? { note: options.compact ? COMPACT_NOTE : "Apply the fix to local targetFiles above; ignore upstream file paths mentioned in the fix." }
       : {}),
   };
 }

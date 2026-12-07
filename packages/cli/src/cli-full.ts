@@ -28,7 +28,7 @@ const help = `Usage: immunenet <command> [options]
   auth login [--no-browser]                   Sign in via your browser and select an organization
   auth status [--json]                        Show your active account, organization, and sharing mode
   auth logout                                 Revoke your saved CLI session and remove local credentials
-  mcp                                         Start the fix memory MCP server over stdio
+  mcp [--lean]                                Start the fix memory MCP server over stdio
   init [--repo <path>] [--force]              Create an empty immunenet.lock.json
   init --mcp [--repo <path>]                  Add fix memory MCP config and agent guidance
        [--client claude|codex|cursor|opencode|all]
@@ -285,7 +285,7 @@ async function doctorMcp(repo: string, env: NodeJS.ProcessEnv): Promise<McpRepor
       } else if (state.kind === "incomplete") {
         checks.push(report.optional
           ? { id, status: "ok", message: "present without ImmuneNet hooks (optional)" }
-          : { id, status: "warn", message: "ImmuneNet setting is missing; run immunenet init --mcp" });
+          : { id, status: "warn", message: "ImmuneNet setting is missing or outdated; run immunenet init --mcp" });
       } else {
         checks.push(state.broken
           ? { id, status: "fail", message: state.reason }
@@ -324,8 +324,7 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     case "mcp": {
-      if (rest.length) throw new Error("Usage: immunenet mcp");
-      await startMcpServer();
+      await startMcpServer(rest);
       return;
     }
     case "init": {

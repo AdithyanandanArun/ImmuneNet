@@ -38,7 +38,7 @@ async function snapshot(directory: string) {
   return Object.fromEntries(entries);
 }
 
-const serverEntry = { command: "immunenet", args: ["mcp"] };
+const serverEntry = { command: "immunenet", args: ["mcp", "--lean"] };
 
 test("init creates an empty lock in the repository and reports its path", async () => {
   await withRepository(async (directory) => {
@@ -101,7 +101,7 @@ test("init --mcp configures every client, leaves the lock alone, and is idempote
     assert.deepEqual(JSON.parse(await readFile(join(directory, ".mcp.json"), "utf8")), { mcpServers: { immunenet: serverEntry } });
     assert.deepEqual(JSON.parse(await readFile(join(directory, ".cursor/mcp.json"), "utf8")), { mcpServers: { immunenet: serverEntry } });
     assert.equal(await readFile(join(directory, ".codex/config.toml"), "utf8"),
-      '[mcp_servers.immunenet]\ncommand = "immunenet"\nargs = ["mcp"]\n');
+      '[mcp_servers.immunenet]\ncommand = "immunenet"\nargs = ["mcp", "--lean"]\n');
     for (const guidance of ["CLAUDE.md", "AGENTS.md"]) {
       const text = await readFile(join(directory, guidance), "utf8");
       assert.match(text, /<!-- immunenet:fix-memory:begin -->/);
@@ -183,7 +183,7 @@ test("init --mcp reports conflicting settings and leaves them byte-for-byte unch
       mcpServers: { immunenet: { command: "/opt/bin/immunenet", args: ["mcp"], env: { SIE_BASE_URL: "http://127.0.0.1:18080" } } },
     }, null, 2)}\n`;
     const brokenCursor = '{"mcpServers": ';
-    const codexCustom = '[mcp_servers.immunenet]\ncommand = "/usr/local/bin/immunenet"\nargs = ["mcp"]\n';
+    const codexCustom = '[mcp_servers.immunenet]\ncommand = "/usr/local/bin/immunenet"\nargs = ["mcp", "--lean"]\n';
     const partialMarkers = "# Notes\n\n<!-- immunenet:fix-memory:begin -->\nno end marker\n";
     await writeFile(join(directory, ".mcp.json"), customMcp);
     await mkdir(join(directory, ".cursor"), { recursive: true });
