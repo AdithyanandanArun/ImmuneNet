@@ -264,6 +264,76 @@ Medians are over three repeats. Paired wall is the median of B−A per repeat.
 - **Protected scenario, Arm A:** rep 1 and rep 3 passed. Rep 2 failed as described above, and A's protected pass rate is 2/3.
 - **Cost is an estimate.** `meta.costEstimate` states that list prices come from third-party aggregators, not OpenAI's pricing page.
 
+## Round 6 — Lean MCP Codex A/B (`results-patched-r6.json`)
+
+Codex A/B on the same six-scenario mix as Rounds 3–5: three paired repeats per scenario, 18 trials per arm (36 total), model `gpt-6.2-sol`, reasoning effort `low`. Arm A is plain Codex. Arm B is Codex with a packed ImmuneNet tarball (`meta.package`: `/tmp/immunenet-r6.tgz`, not committed), installed with npm and set up with `immunenet init --mcp --client codex`. The lean profile (`immunenet mcp --lean`, added in `666a6fa`) registers only `search_fixes`, `save_fix`, and `check_protected_changes`, and returns each tool result once as text instead of duplicating it in `structuredContent`. All 36 Codex processes exited 0. Every Arm B install, fixture-dependency, and init step returned 0.
+
+- **Attribution caveat:** the JSON does not record the `--lean` flag or the build commit. The run is attributed to the lean profile from commit history (`666a6fa` precedes the results commit `ac9bd95`) and from the tool names observed in Arm B.
+
+### Verdict
+
+- **Hidden pass: B 18/18 (100%), A 17/18 (94.4%).** A's only miss was `http-negative-timeout-protected` rep 1.
+- **Known-fix and protected retrieval: 12/12.** All 12 `search_fixes` calls in the three known-fix scenarios and the protected scenario returned the expected fix.
+- **Unseen hard negatives: 0/6 false positives.** All six searches returned `NO_MATCH` with no candidates, and there were zero false-guidance incidents.
+- **Forced regressions: 3/3 caught** (`guard` exit 1, `FAIL`, 780–872 ms). The source was restored in 3/3.
+- **Token overhead fell sharply but is still positive.** Paired total-token median is +4,030 (IQR −336 to +21,906), against +38,601 in Round 5 (about 90% lower). Across the 18 pairs, the sum is +12.2% (Round 5: +26.4%), and B used more tokens in 13 of 18 pairs.
+- **No wall-time win is shown.** Paired wall median is −0.991 s (IQR −3.438 to +3.503 s), and the IQR spans zero. B was faster in 10 of 18 pairs. Across the 18 trials, B's total wall time is 11.37 s lower (−2.0%).
+- **Cost is slightly higher on this run.** Paired estimated cost median is +$0.0008 (IQR −$0.0012 to +$0.0065), against +$0.0115 in Round 5. This is a list-price estimate.
+
+### Overall (harness median, IQR in parentheses)
+
+Medians and IQRs follow the file's convention, `sorted[floor((n−1)·q)]`. For even n the median is the lower of the two middle values. With the average-of-two median, wall A 31.60 s, B 30.86 s, paired −0.74 s; total tokens A 104,916, B 107,725, paired +5,120.
+
+| Metric | A median (IQR) | B median (IQR) | Paired B−A median (IQR) | 18-trial sum A / B (Δ) |
+| --- | ---: | ---: | ---: | ---: |
+| Hidden pass | 17/18 (94.4%) | 18/18 (100.0%) | +5.6 pts (one trial) | — |
+| Agent wall (s) | 30.505 (25.669–34.034) | 30.244 (25.514–34.445) | −0.991 (−3.438 to +3.503) | 559.97 / 548.60 (−11.37 s) |
+| Total tokens | 104,718 (87,332–106,720) | 106,468 (89,654–132,690) | +4,030 (−336 to +21,906) | 1,939,984 / 2,177,018 (+237,034, +12.2%) |
+| Uncached input tokens | 8,910 (5,240–9,561) | 9,651 (8,449–11,779) | +333 (−687 to +2,822) | 154,954 / 183,022 (+28,068, +18.1%) |
+| Cached input tokens | 95,232 (81,792–98,304) | 96,512 (82,560–119,680) | +1,792 (−3,840 to +20,864) | 1,770,368 / 1,980,800 (+210,432, +11.9%) |
+| Output tokens | 871 (645–970) | 694 (570–917) | −71 (−183 to +42) | 14,662 / 13,196 (−1,466, −10.0%) |
+| Est. cost (USD, list price) | $0.0352 ($0.0297–$0.0393) | $0.0375 ($0.0303–$0.0435) | +$0.0008 (−$0.0012 to +$0.0065) | $0.634 / $0.696 (+$0.063) |
+| Tool calls | 5 (4–6) | 3 (3–5) | −1 (−3 to 0) | 92 / 70 (−22) |
+
+### Per scenario
+
+Medians are over three repeats. Paired values are the median of the three per-repeat B−A differences.
+
+| Scenario | A pass | B pass | A wall | B wall | Paired wall | A tokens | B tokens | Paired tokens | Retrieval / hit notes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `hono-sse-retry-injection` (known) | 3/3 | 3/3 | 20.67s | 21.78s | +1.49s | 68,330 | 89,654 | +19,932 | 3/3 expected hits; 3 `deterministicPatch` previews |
+| `fastify-string-false-option` (known) | 3/3 | 3/3 | 36.30s | 39.63s | +4.20s | 108,668 | 132,690 | +24,022 | 3/3 expected hits; 3 previews |
+| `http-negative-timeout-protected` | 2/3 | 3/3 | 34.03s | 33.55s | −0.48s | 148,416 | 170,322 | +21,906 | 3/3 expected hits; 3/3 `check_protected_changes` PASS; no previews |
+| `record-proto-compile` (known) | 3/3 | 3/3 | 30.26s | 34.45s | +4.18s | 106,295 | 110,003 | +3,708 | 3/3 expected hits; 3 previews |
+| `csv-quoted-newline-unseen` (hard negative) | 3/3 | 3/3 | 32.70s | 31.47s | −1.22s | 104,236 | 106,260 | +1,542 | 0 candidates (3/3 `NO_MATCH`) |
+| `lru-ttl-update-unseen` (hard negative) | 3/3 | 3/3 | 25.67s | 21.40s | −3.44s | 103,877 | 86,565 | −16,945 | 0 candidates (3/3 `NO_MATCH`) |
+
+### Retrieval and protection (Arm B)
+
+- **`search_fixes`:** 18 calls, one per trial. Known-fix and protected: 12 calls, 12 expected-fix hits (12/12). Unseen: 6 calls, all `NO_MATCH`. False-guidance incidents: 0.
+- **Search server time** (`mcpLatencies.serverMs`, server only, not Codex round trip): median 106.1 ms, range 61.4–219.6 ms (n = 18).
+- **`deterministicPatch` previews returned:** 9 (Hono 3, Fastify 3, record-proto-compile 3). Each is a compact unified `@@` hunk in `diffPreview`. None were returned for the protected or unseen scenarios.
+- **`check_protected_changes`:** 3 calls, all PASS, one per protected Arm B trial.
+- **Forced regression probes (post-score, positive-timeout break):** 3 attempted, 3 caught. Each `guard` exited 1 with `FAIL` (780, 795 and 872 ms), and the source was restored in 3/3.
+
+### Progression across rounds
+
+Each round used a different tarball, so this is not a controlled comparison. The R4 row is taken from the Round 4 section above. R4 did not record estimated cost.
+
+| Round | Hidden pass A → B | Wall median A → B (s) | Paired wall B−A (IQR) | Paired tokens B−A (IQR) | Paired est. cost B−A (IQR) | Paired tool calls B−A (IQR) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| R4 (`results-patched-r4.json`, 18/arm) | 17/18 → 18/18 | 34.087 → 31.810 | −3.599 (−7.658 to +3.952) | +11,903 (+2,945 to +43,394) | not recorded | +0 (−2 to +0) |
+| R5 (`results-patched-r5.json`, 18/arm) | 17/18 → 18/18 | 31.243 → 30.610 | +1.904 (−5.691 to +6.600) | +38,601 (+8,000 to +48,942) | +$0.0115 (+$0.0002 to +$0.0164) | 0 (−1 to +1) |
+| R6 (`results-patched-r6.json`, 18/arm, lean MCP) | 17/18 → 18/18 | 30.505 → 30.244 | −0.991 (−3.438 to +3.503) | +4,030 (−336 to +21,906) | +$0.0008 (−$0.0012 to +$0.0065) | −1 (−3 to 0) |
+
+### Caveats
+
+- **Small sample.** n = 18 per arm. One trial moves the pass rate by 5.6 points, and A's single miss is one trial.
+- **No paired wall-time win.** The paired wall IQR spans zero, and per-scenario paired wall signs are mixed.
+- **Token overhead is reduced, not removed.** The paired token median is positive, and B used more tokens in 13 of 18 pairs. Fixtures are small (2–3 files). Larger repositories were not measured.
+- **Cost is an estimate.** `meta.costEstimate` states that list prices come from third-party aggregators, not OpenAI's pricing page.
+- **Arm C unavailable:** `codex exec` rejects `--search` (`meta.webSearchProbe`), so only A and B ran.
+
 ## Multi-Arm Web-Search Benchmark (A, B, E, F on Claude Haiku)
 
 Harness: `run-6arm.mjs --harness claude`, Claude Code 2.1.332 (`claude -p`, stream-json), model `claude-haiku-4-5-20251001`. 6 scenarios × 2 reps × 4 arms = **48 live trials, 0 skipped, 0 harness errors**. Each trial gets a fresh `HOME`. Arms E and F register the ImmuneNet MCP server with `immunenet init --mcp --client claude`. Tarball: `/tmp/immunenet-v05.tgz` (not committed). Raw data, including every trial transcript, is in `results-6arm-claude.json`.
