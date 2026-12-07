@@ -16,12 +16,14 @@ import { dirname, join, relative, resolve } from "node:path";
 
 export type ReplaySandbox = "docker" | "local-unsafe";
 export type ReplayStatus = "QUALIFIED" | "NOT_REPRODUCED" | "FIXED_FAILS" | "INCONCLUSIVE";
+export type ReplayLanguage = "node" | "python" | "go";
 export type ReplayRun = { revision: "buggy" | "fixed"; sha: string; exitCode: number | null; durationMs: number; outputDigest: string; outputTail?: string };
 export type ReplayQualification = {
   fixId?: string;
   status: ReplayStatus;
   reason?: string;
   repository: string;
+  language?: ReplayLanguage;
   buggySha?: string;
   fixedSha: string;
   testFiles: string[];
@@ -43,6 +45,8 @@ export type ReplayOptions = {
   command?: string[];
   sandbox?: ReplaySandbox;
   image?: string;
+  /** Overrides runtime detection when the caller already knows the ecosystem. */
+  language?: ReplayLanguage;
   repeats?: number;
   cacheDir?: string;
   installTimeoutMs?: number;
@@ -53,12 +57,27 @@ export type ReplayOptions = {
 export type PackageManagerKind = "npm" | "pnpm" | "yarn" | "none";
 export type InstallCommand = { file: string; args: string[]; env?: Record<string, string> };
 export type InstallPlan = { manager: PackageManagerKind; lockfile?: string; cacheKey: string; commands: InstallCommand[] };
+export type SandboxMount = { source: string; target: string; readonly?: boolean };
+export type SandboxRuntime = { mounts: SandboxMount[]; env: Record<string, string> };
+export type LanguageInstallPlan = {
+  language: "python" | "go";
+  cacheKey: string;
+  /** Commands that run once before dependency downloads (for example creating a virtualenv). */
+  prepare: string[];
+  /** Alternative install sequences; the first sequence whose commands all succeed wins. */
+  alternatives: string[][][];
+};
 
 const TEST_FILE = /(^|\/)(test|tests|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$/;
 const SHA = /^[0-9a-f]{40}$/i;
 const NODE_IMAGE_MAJORS = [20, 22, 24, 26] as const;
 const NODE_IMAGE = (major: number) => (major === 26 ? "node:26-slim" : `node:${major}-bookworm-slim`);
 const NODE_IMAGE_FALLBACKS = [...NODE_IMAGE_MAJORS].reverse().map(NODE_IMAGE);
+/** Pinned interpreters keep replay reproducible instead of tracking a floating `latest` tag. */
+export const PYTHON_IMAGE = "python:3.12-slim";
+const PYTHON_IMAGE_FALLBACKS = ["python:3.12-slim", "python:3.12-bookworm", "python:3-slim"];
+export const GO_IMAGE = "golang:1.23-bookworm";
+const GO_IMAGE_FALLBACKS = ["golang:1.23-bookworm", "golang:1.23-alpine", "golang:1.23"];
 
 type Exec = { exitCode: number | null; stdout: string; stderr: string; durationMs: number; timedOut: boolean };
 
@@ -263,6 +282,25 @@ export function selectNodeImage(root: string, override?: string): { image: strin
   return { image: NODE_IMAGE(major), major };
 }
 
+/**
+ * Chooses the ecosystem to replay. Test-file extensions decide first because monorepos can contain several
+ * languages; manifest files are only a fallback when the regression files themselves are ambiguous.
+ */
+export function detectLanguage(root: string, testFiles: readonly string[] = []): ReplayLanguage {
+  if (testFiles.some(file => /\.[cm]?[jt]sx?$/.test(file))) return "node";
+  if (testFiles.length && testFiles.every(file => file.endsWith(".go"))) return "go";
+  if (testFiles.length && testFiles.every(file => file.endsWith(".py"))) return "python";
+  if (existsSync(join(root, "go.mod")) || existsSync(join(root, "go.work"))) return "go";
+  if (["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "tox.ini"].some(file => existsSync(join(root, file)))) return "python";
+  return "node";
+}
+
+export function selectReplayImage(root: string, language: ReplayLanguage, override?: string): { image: string; major?: number } {
+  if (language === "python") return { image: override ?? PYTHON_IMAGE };
+  if (language === "go") return { image: override ?? GO_IMAGE };
+  return selectNodeImage(root, override);
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -313,6 +351,9 @@ function mochaFlags(root: string): string[] {
  */
 export function inferTestCommand(root: string, testFiles: readonly string[], options: { nodeMajor?: number; grep?: readonly string[] } = {}): string[] | undefined {
   const files = [...testFiles];
+  // Language-specific suites are decided before package.json so polyglot repositories do not fall into the Node path.
+  if (files.length && files.every(file => file.endsWith(".py"))) return inferPythonTestCommand(root, files);
+  if (files.length && files.every(file => file.endsWith(".go"))) return ["go", "test", ...goTestTargets(files)];
   if (existsSync(join(root, "package.json"))) {
     const roots = packageRoots(root, files);
     const deps: Record<string, string> = {};
@@ -340,9 +381,109 @@ export function inferTestCommand(root: string, testFiles: readonly string[], opt
     if (typescript && nodeMajor < 22) return ["node", "--import=tsx/esm", "--test", ...(grep ? ["--test-name-pattern", grep] : []), ...files];
     return ["node", "--test", ...(grep ? ["--test-name-pattern", grep] : []), ...files];
   }
-  if (files.every(file => file.endsWith(".py"))) return ["python", "-m", "pytest", "-q", ...files];
-  if (files.every(file => file.endsWith(".go"))) return ["go", "test", ...[...new Set(files.map(file => `./${dirname(file)}`))]];
   return undefined;
+}
+
+const PYTHON_DEPENDENCY_FILES = [
+  "requirements.txt", "requirements-dev.txt", "requirements-test.txt", "pyproject.toml", "setup.py", "setup.cfg",
+  "Pipfile", "poetry.lock", "uv.lock", "tox.ini", "pytest.ini", "conftest.py",
+];
+const GO_DEPENDENCY_FILES = ["go.mod", "go.sum", "go.work", "go.work.sum"];
+
+function pythonDependencyText(root: string): string {
+  return ["requirements.txt", "requirements-dev.txt", "requirements-test.txt", "pyproject.toml", "setup.py", "setup.cfg", "tox.ini"]
+    .map(file => readText(join(root, file)) ?? "").join("\n");
+}
+
+function pythonHasPytest(root: string): boolean {
+  if (existsSync(join(root, "pytest.ini")) || existsSync(join(root, "conftest.py"))) return true;
+  return /\bpytest\b/i.test(pythonDependencyText(root));
+}
+
+function unittestModule(file: string): string {
+  return file.replace(/^\.\//, "").replace(/\.py$/, "").replace(/\//g, ".");
+}
+
+/** pytest is installed into the replay venv; unittest is used only when the suite clearly relies on it. */
+export function inferPythonTestCommand(root: string, testFiles: readonly string[]): string[] {
+  const sources = sourceText(root, testFiles);
+  const unittest = /\b(?:import unittest|from unittest(?:\.| import))\b/.test(sources);
+  const pytest = /\b(?:import pytest|from pytest(?:\.| import))\b|@pytest\./.test(sources) || pythonHasPytest(root);
+  if (pytest || !unittest) return ["python", "-m", "pytest", "-q", ...testFiles];
+  return ["python", "-m", "unittest", ...testFiles.map(unittestModule)];
+}
+
+/** Go tests are addressed by package directory, not individual files. */
+export function goTestTargets(testFiles: readonly string[]): string[] {
+  const targets = new Set<string>();
+  for (const file of testFiles) {
+    const dir = dirname(file).replace(/^\.\/?/, "").replace(/\/+$/, "");
+    targets.add(dir ? `./${dir}` : ".");
+  }
+  return [...targets];
+}
+
+function dependencyFingerprint(root: string, files: readonly string[], label: string): string {
+  const hash = createHash("sha256").update(label);
+  for (const file of files) {
+    const text = readText(join(root, file));
+    if (text !== undefined) hash.update(`\0${file}\0`).update(text);
+  }
+  return hash.digest("hex").slice(0, 32);
+}
+
+const PYTHON_PIP = ["/deps/bin/python", "-m", "pip", "install", "--no-input", "--disable-pip-version-check"] as const;
+
+/** Extra and dependency-group names declared by the project, used to find its test dependencies. */
+function pythonSelectors(root: string): { extras: string[]; groups: string[] } {
+  const pyproject = readText(join(root, "pyproject.toml"));
+  if (!pyproject) return { extras: [], groups: [] };
+  const block = (header: string) => pyproject.match(new RegExp(`^\\[${header}\\]\\s*$([\\s\\S]*?)(?=^\\[)`, "m"))?.[1] ?? "";
+  const names = (text: string) => [...text.matchAll(/^([A-Za-z0-9_.-]+)\s*=/gm)].map(match => match[1]!);
+  return { extras: names(block("project\\.optional-dependencies")), groups: names(block("dependency-groups")) };
+}
+
+/** Pure Python install plan: create a venv, then try the project's declared dependencies before falling back to pytest. */
+export function planPythonInstall(root: string, image = PYTHON_IMAGE): LanguageInstallPlan {
+  const cacheKey = dependencyFingerprint(root, PYTHON_DEPENDENCY_FILES, `python:${image}`);
+  const requirements = ["requirements.txt", "requirements-dev.txt", "requirements-test.txt"].filter(file => existsSync(join(root, file)));
+  const project = existsSync(join(root, "pyproject.toml")) || existsSync(join(root, "setup.py")) || existsSync(join(root, "setup.cfg"));
+  const { extras, groups } = project ? pythonSelectors(root) : { extras: [], groups: [] };
+  const testNames = ["test", "tests", "testing"];
+  const selectors: Array<{ kind: "extra" | "group"; name: string }> = [];
+  const add = (kind: "extra" | "group", name: string | undefined) => { if (name && !selectors.some(selector => selector.kind === kind && selector.name === name)) selectors.push({ kind, name }); };
+  // A dev group usually includes the test group plus fixtures that conftest.py imports, so prefer it.
+  add("group", groups.find(name => name === "dev"));
+  add("group", groups.find(name => testNames.includes(name)));
+  add("extra", extras.find(name => testNames.includes(name)));
+  add("extra", extras.find(name => ["dev", "full", "all"].includes(name)));
+  if (!selectors.length) {
+    add("extra", extras[0]);
+    add("group", groups[0]);
+  }
+  const pytest = [...PYTHON_PIP, "pytest"];
+  const alternatives: string[][][] = [];
+  if (requirements.length) alternatives.push([...requirements.map(file => [...PYTHON_PIP, "-r", file]), pytest]);
+  if (project) {
+    for (const selector of selectors) {
+      alternatives.push(selector.kind === "extra"
+        ? [[...PYTHON_PIP, "-e", `.[${selector.name}]`], pytest]
+        : [[...PYTHON_PIP, "--group", selector.name, "-e", "."], pytest]);
+    }
+    alternatives.push([[...PYTHON_PIP, "-e", "."], pytest]);
+    alternatives.push([[...PYTHON_PIP, "."], pytest]);
+  }
+  alternatives.push([pytest]);
+  return { language: "python", cacheKey, prepare: ["python", "-m", "venv", "--clear", "/deps"], alternatives };
+}
+
+/** Pure Go install plan: warm the module cache with network, then replay offline from it. */
+export function planGoInstall(root: string, image = GO_IMAGE): LanguageInstallPlan {
+  const cacheKey = dependencyFingerprint(root, GO_DEPENDENCY_FILES, `go:${image}`);
+  return {
+    language: "go", cacheKey, prepare: [],
+    alternatives: [[["go", "mod", "download"]], [["go", "mod", "download", "all"]]],
+  };
 }
 
 async function copyModules(source: string, target: string): Promise<boolean> {
@@ -392,17 +533,94 @@ async function install(root: string, timeoutMs: number, nodeMajor: number, modul
   return timedOut ? "INSTALL_TIMEOUT" : "INSTALL_FAILED";
 }
 
+const CONTAINER_PATH = "/deps/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/**
+ * Prefetches Python dependencies with network access, then exposes them to the offline replay through a
+ * read-only venv mount. The venv is content-addressed by the dependency files so repeated replays are fast.
+ */
+async function preparePython(root: string, image: string, cacheRoot: string, sandbox: ReplaySandbox, timeoutMs: number, uid: number, gid: number, revision: string): Promise<{ runtime?: SandboxRuntime; problem?: string }> {
+  const plan = planPythonInstall(root, image);
+  const empty: SandboxRuntime = { mounts: [], env: {} };
+  if (sandbox === "local-unsafe") return { runtime: empty };
+  // Editable installs can write generated files (for example `_version.py`) into the source tree, so each
+  // revision gets its own venv; a shared pip cache keeps the duplicate downloads cheap.
+  const deps = join(cacheRoot, "python", `${plan.cacheKey}-${revision.slice(0, 12)}`);
+  const pipCache = join(cacheRoot, "pip");
+  mkdirSync(deps, { recursive: true });
+  mkdirSync(pipCache, { recursive: true });
+  const runtime: SandboxRuntime = {
+    mounts: [{ source: deps, target: "/deps", readonly: true }],
+    // Source directories precede the venv so the buggy and fixed revisions never share installed source.
+    env: { PATH: CONTAINER_PATH, PYTHONPATH: "/work/src:/work", PYTHONDONTWRITEBYTECODE: "1", PYTHONUNBUFFERED: "1" },
+  };
+  const marker = join(deps, ".immunenet-ready");
+  if (existsSync(marker)) return { runtime };
+  const installEnv = {
+    ...runtime.env, PIP_DISABLE_PIP_VERSION_CHECK: "1", PIP_NO_INPUT: "1", PIP_ROOT_USER_ACTION: "ignore", PIP_CACHE_DIR: "/pipcache",
+    // Shallow replay clones cannot satisfy setuptools-scm version detection, so pin a harmless version.
+    SETUPTOOLS_SCM_PRETEND_VERSION: "0.0.0", SETUPTOOLS_SCM_PRETEND_VERSION_FOR_IMMUNENET: "0.0.0",
+  };
+  const mounts: SandboxMount[] = [{ source: deps, target: "/deps" }, { source: pipCache, target: "/pipcache" }];
+  const prepare = await runContainer({ root, image, command: plan.prepare, network: "bridge", mounts, env: installEnv, uid, gid, timeoutMs });
+  if (prepare.exitCode !== 0) return { problem: prepare.timedOut ? "INSTALL_TIMEOUT" : "INSTALL_FAILED" };
+  // PEP 735 `--group` needs a recent pip; a failed upgrade still leaves the bundled pip usable.
+  await runContainer({ root, image, command: [...PYTHON_PIP, "--upgrade", "pip"], network: "bridge", mounts, env: installEnv, uid, gid, timeoutMs });
+  for (const sequence of plan.alternatives) {
+    let ok = true;
+    for (const command of sequence) {
+      const result = await runContainer({ root, image, command, network: "bridge", mounts, env: installEnv, uid, gid, timeoutMs });
+      if (result.exitCode !== 0) { ok = false; if (result.timedOut) return { problem: "INSTALL_TIMEOUT" }; break; }
+    }
+    if (ok) { writeFileSync(marker, ""); return { runtime }; }
+  }
+  return { problem: "INSTALL_FAILED" };
+}
+
+/**
+ * Warms the Go module and build caches with network access, then replays offline with `GOPROXY=off` so the
+ * buggy/fixed runs can only use modules that were pinned during prefetch.
+ */
+async function prepareGo(root: string, image: string, cacheRoot: string, sandbox: ReplaySandbox, timeoutMs: number, uid: number, gid: number): Promise<{ runtime?: SandboxRuntime; problem?: string }> {
+  const plan = planGoInstall(root, image);
+  const empty: SandboxRuntime = { mounts: [], env: {} };
+  if (sandbox === "local-unsafe") return { runtime: empty };
+  const base = join(cacheRoot, "go", plan.cacheKey);
+  const mod = join(base, "mod");
+  const build = join(base, "build");
+  mkdirSync(mod, { recursive: true });
+  mkdirSync(join(build, "tmp"), { recursive: true });
+  const mounts: SandboxMount[] = [{ source: mod, target: "/gomodcache" }, { source: build, target: "/gocache" }];
+  // Go executes freshly built test binaries; keep them on the exec-capable cache mount because /tmp is noexec.
+  const baseEnv = { GOMODCACHE: "/gomodcache", GOCACHE: "/gocache", GOTMPDIR: "/gocache/tmp", GOFLAGS: "-mod=mod", GOTOOLCHAIN: "auto" };
+  // The offline replay keeps the default checksum database so cached sumdb records (including a downloaded
+  // toolchain) verify; only the module proxy is disabled.
+  const runtime: SandboxRuntime = { mounts, env: { ...baseEnv, GOPROXY: "off" } };
+  const marker = join(base, ".immunenet-ready");
+  if (existsSync(marker)) return { runtime };
+  const installEnv = { ...baseEnv, GOPROXY: "https://proxy.golang.org,direct", GOSUMDB: "sum.golang.org" };
+  for (const sequence of plan.alternatives) {
+    let ok = true;
+    for (const command of sequence) {
+      const result = await runContainer({ root, image, command, network: "bridge", mounts, env: installEnv, uid, gid, timeoutMs });
+      if (result.exitCode !== 0) { ok = false; if (result.timedOut) return { problem: "INSTALL_TIMEOUT" }; break; }
+    }
+    if (ok) { writeFileSync(marker, ""); return { runtime }; }
+  }
+  return { problem: "INSTALL_FAILED" };
+}
+
 async function dockerAvailable(image: string) {
   const result = await exec("docker", ["image", "inspect", image], { timeoutMs: 10_000 });
   return result.exitCode === 0;
 }
 
 /** Returns a usable image, pulling the preferred one when possible and otherwise falling back. */
-async function ensureImage(preferred: string): Promise<string | undefined> {
+async function ensureImage(preferred: string, fallbacks: readonly string[] = NODE_IMAGE_FALLBACKS): Promise<string | undefined> {
   if (await dockerAvailable(preferred)) return preferred;
   const pull = await exec("docker", ["pull", preferred], { timeoutMs: 600_000 });
   if (pull.exitCode === 0 && await dockerAvailable(preferred)) return preferred;
-  for (const fallback of [preferred, ...NODE_IMAGE_FALLBACKS]) {
+  for (const fallback of [preferred, ...fallbacks]) {
     if (await dockerAvailable(fallback)) return fallback;
   }
   return undefined;
@@ -422,22 +640,62 @@ function resolveCommand(root: string, command: string[]): string[] {
   return command;
 }
 
-async function runTests(root: string, command: string[], sandbox: ReplaySandbox, image: string, timeoutMs: number): Promise<Exec> {
+export type SandboxDockerOptions = {
+  root: string;
+  image: string;
+  command: string[];
+  /** Dependency downloads may use the network; the actual buggy/fixed replay must not. */
+  network?: "none" | "bridge";
+  mounts?: readonly SandboxMount[];
+  env?: Record<string, string>;
+  uid?: number;
+  gid?: number;
+};
+
+/**
+ * Builds the Docker invocation shared by dependency prefetch and test replay. Every container drops all
+ * capabilities and forbids privilege escalation; only dependency prefetch is allowed a network.
+ */
+export function sandboxDockerArgs(options: SandboxDockerOptions): string[] {
+  const args = [
+    "run", "--rm", "--pull", "never", "--network", options.network ?? "none", "--init", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+    "--cpus", "2", "--memory", "2g", "--memory-swap", "2g", "--pids-limit", "512", "--user", `${options.uid ?? 0}:${options.gid ?? 0}`,
+    "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m", "-e", "CI=1", "-e", "HOME=/tmp",
+  ];
+  for (const [key, value] of Object.entries(options.env ?? {})) args.push("-e", `${key}=${value}`);
+  args.push("--mount", `type=bind,source=${options.root},target=/work`);
+  for (const mount of options.mounts ?? []) {
+    args.push("--mount", `type=bind,source=${mount.source},target=${mount.target}${mount.readonly ? ",readonly" : ""}`);
+  }
+  args.push("-w", "/work", options.image, ...options.command);
+  return args;
+}
+
+/** Rootless Docker maps container root to the invoking user; rootful Docker runs as the host uid/gid. */
+async function dockerUser(): Promise<{ uid: number; gid: number }> {
+  const rootless = (await exec("docker", ["info", "-f", "{{json .SecurityOptions}}"], { timeoutMs: 10_000 })).stdout.includes("rootless");
+  return {
+    uid: rootless ? 0 : typeof process.getuid === "function" ? process.getuid() : 1000,
+    gid: rootless ? 0 : typeof process.getgid === "function" ? process.getgid() : 1000,
+  };
+}
+
+async function runContainer(options: SandboxDockerOptions & { timeoutMs: number }): Promise<Exec> {
+  return exec("docker", sandboxDockerArgs(options), { timeoutMs: options.timeoutMs + 15_000 });
+}
+
+async function runTests(root: string, command: string[], sandbox: ReplaySandbox, image: string, timeoutMs: number, runtime?: SandboxRuntime): Promise<Exec> {
   if (sandbox === "local-unsafe") {
     const [file, ...args] = command;
-    return exec(file!, args, { cwd: root, timeoutMs });
+    return exec(file!, args, { cwd: root, timeoutMs, env: runtime && Object.keys(runtime.env).length ? { ...safeEnv(), ...runtime.env } : safeEnv() });
   }
-  // Rootless Docker maps container root to the invoking user, so that is the identity that can write the
-  // bind-mounted worktree; rootful Docker runs as the host user's uid/gid instead of root.
-  const rootless = (await exec("docker", ["info", "-f", "{{json .SecurityOptions}}"], { timeoutMs: 10_000 })).stdout.includes("rootless");
-  const uid = rootless ? 0 : typeof process.getuid === "function" ? process.getuid() : 1000;
-  const gid = rootless ? 0 : typeof process.getgid === "function" ? process.getgid() : 1000;
-  return exec("docker", [
-    "run", "--rm", "--pull", "never", "--network", "none", "--init", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-    "--cpus", "2", "--memory", "2g", "--memory-swap", "2g", "--pids-limit", "512", "--user", `${uid}:${gid}`,
-    "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m", "-e", "CI=1", "-e", "HOME=/tmp",
-    "--mount", `type=bind,source=${root},target=/work`, "-w", "/work", image, ...command,
-  ], { timeoutMs: timeoutMs + 15_000 });
+  const { uid, gid } = await dockerUser();
+  return runContainer({
+    root, image, command, network: "none", uid, gid,
+    ...(runtime?.mounts.length ? { mounts: runtime.mounts } : {}),
+    ...(runtime && Object.keys(runtime.env).length ? { env: runtime.env } : {}),
+    timeoutMs,
+  });
 }
 
 /** Test files that can actually exercise a runtime regression; type-only and helper files are skipped. */
@@ -493,33 +751,49 @@ export async function qualifyByReplay(options: ReplayOptions): Promise<ReplayQua
       mkdirSync(dirname(join(buggyDir, file)), { recursive: true });
       writeFileSync(join(buggyDir, file), content.stdout);
     }
-    const selection = selectNodeImage(fixedDir, options.image);
-    const nodeMajor = selection.major;
+    const language = options.language ?? detectLanguage(fixedDir, testFiles);
+    const selection = selectReplayImage(fixedDir, language, options.image);
+    const nodeMajor = selection.major ?? 24;
     let image = selection.image;
     if (sandbox === "docker") {
-      const usable = await ensureImage(selection.image);
-      if (!usable) return inconclusive("SANDBOX_UNAVAILABLE", { buggySha, testFiles });
+      const fallbacks = language === "python" ? PYTHON_IMAGE_FALLBACKS : language === "go" ? GO_IMAGE_FALLBACKS : NODE_IMAGE_FALLBACKS;
+      const usable = await ensureImage(selection.image, fallbacks);
+      if (!usable) return inconclusive("SANDBOX_UNAVAILABLE", { buggySha, testFiles, language });
       image = usable;
     }
     const diff = await exec("git", ["diff", buggySha, options.fixedSha, "--", ...testFiles], { cwd: mirror });
     const grep = addedTestTitles(diff.stdout);
-    const baseCommand = resolveCommand(fixedDir, options.command ?? inferTestCommand(fixedDir, testFiles, { nodeMajor }) ?? []);
-    if (!baseCommand.length) return inconclusive("UNKNOWN_TEST_COMMAND", { buggySha, testFiles });
-    const focused = options.command ? baseCommand : resolveCommand(fixedDir, inferTestCommand(fixedDir, testFiles, { nodeMajor, grep }) ?? baseCommand);
+    const inference = inferTestCommand(fixedDir, testFiles, { ...(language === "node" ? { nodeMajor } : {}) });
+    const baseCommand = resolveCommand(fixedDir, options.command ?? inference ?? []);
+    if (!baseCommand.length) return inconclusive("UNKNOWN_TEST_COMMAND", { buggySha, testFiles, language });
+    const focused = options.command ? baseCommand : resolveCommand(fixedDir, inferTestCommand(fixedDir, testFiles, { ...(language === "node" ? { nodeMajor } : {}), grep }) ?? baseCommand);
     const focusedCommand = focused.length ? focused : baseCommand;
-    const modulesCache = join(cacheRoot, "modules");
-    for (const dir of [fixedDir, buggyDir]) {
-      const problem = await install(dir, options.installTimeoutMs ?? 600_000, nodeMajor, modulesCache);
-      if (problem) return inconclusive(problem, { buggySha, testFiles, command: focusedCommand, image });
+    const runtimes = new Map<string, SandboxRuntime>();
+    if (language === "node") {
+      const modulesCache = join(cacheRoot, "modules");
+      for (const dir of [fixedDir, buggyDir]) {
+        const problem = await install(dir, options.installTimeoutMs ?? 600_000, nodeMajor, modulesCache);
+        if (problem) return inconclusive(problem, { buggySha, testFiles, command: focusedCommand, image, language });
+      }
+    } else {
+      const { uid, gid } = sandbox === "docker" ? await dockerUser() : { uid: 0, gid: 0 };
+      const installTimeout = options.installTimeoutMs ?? 600_000;
+      for (const [dir, revision] of [[fixedDir, options.fixedSha], [buggyDir, buggySha]] as const) {
+        const prepared = language === "python"
+          ? await preparePython(dir, image, cacheRoot, sandbox, installTimeout, uid, gid, revision)
+          : await prepareGo(dir, image, cacheRoot, sandbox, installTimeout, uid, gid);
+        if (prepared.problem) return inconclusive(prepared.problem, { buggySha, testFiles, command: focusedCommand, image, language });
+        runtimes.set(dir, prepared.runtime ?? { mounts: [], env: {} });
+      }
     }
-    if (focusedCommand[0]?.startsWith("node_modules/") && !existsSync(join(fixedDir, focusedCommand[0]))) {
-      return inconclusive("TEST_RUNNER_NOT_INSTALLED", { buggySha, testFiles, command: focusedCommand, image });
+    if (language === "node" && focusedCommand[0]?.startsWith("node_modules/") && !existsSync(join(fixedDir, focusedCommand[0]))) {
+      return inconclusive("TEST_RUNNER_NOT_INSTALLED", { buggySha, testFiles, command: focusedCommand, image, language });
     }
     const runSuite = async (command: string[]): Promise<ReplayRun[]> => {
       const collected: ReplayRun[] = [];
       for (let repeat = 0; repeat < repeats; repeat++) {
         for (const [revision, dir, sha] of [["buggy", buggyDir, buggySha], ["fixed", fixedDir, options.fixedSha]] as const) {
-          const result = await runTests(dir, command, sandbox, image, options.testTimeoutMs ?? 300_000);
+          const result = await runTests(dir, command, sandbox, image, options.testTimeoutMs ?? 300_000, runtimes.get(dir));
           const output = `${result.stdout}\n${result.stderr}`;
           collected.push({ revision, sha, exitCode: result.timedOut ? null : result.exitCode, durationMs: result.durationMs, outputDigest: digest(output),
             ...(result.exitCode !== 0 ? { outputTail: output.trim().slice(-400) } : {}) });
@@ -555,7 +829,7 @@ export async function qualifyByReplay(options: ReplayOptions): Promise<ReplayQua
     }
     const { status, reason } = graded;
     return {
-      ...base, status, ...(reason ? { reason } : {}), buggySha, testFiles, command, image, runs,
+      ...base, language, status, ...(reason ? { reason } : {}), buggySha, testFiles, command, image, runs,
       evidenceLevel: status === "QUALIFIED" ? "reproduced" : "agent-reported", qualifiedAt: now().toISOString(),
     };
   } catch (error) {

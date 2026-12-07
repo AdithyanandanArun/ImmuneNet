@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { qualifyByReplay, type ReplayQualification, type ReplaySandbox } from "@immunenet/ingest";
+import { qualifyByReplay, type ReplayLanguage, type ReplayQualification, type ReplaySandbox } from "@immunenet/ingest";
 import { fixFamilies } from "@immunenet/mcp/immunity-graph";
 
 type LibraryItem = {
@@ -36,12 +36,23 @@ export function libraryStats(items: readonly LibraryItem[], qualifications: Qual
   const stacks = count(items.map(item => item.stack ?? "unknown"));
   const families = count(items.flatMap(item => fixFamilies([item.fix.title, item.fix.symptom, item.fix.context, item.fix.rootCause ?? ""].join("\n"))));
   const repositories = new Set(items.map(item => item.repo)).size;
-  const statuses = count(Object.values(qualifications).map(record => record.status));
-  const qualified = Object.values(qualifications).filter(record => record.status === "QUALIFIED").length;
+  const records = Object.values(qualifications);
+  const statuses = count(records.map(record => record.status));
+  const qualified = records.filter(record => record.status === "QUALIFIED").length;
+  // Older records predate multi-language replay and were all Node, so a missing language means JS/TS.
+  const label = (record: ReplayQualification): string => ({ node: "JS/TS", python: "Python", go: "Go" })[record.language ?? "node"];
+  const languages = Object.fromEntries(["JS/TS", "Python", "Go"].map(name => {
+    const scoped = records.filter(record => label(record) === name);
+    return [name, {
+      replayed: scoped.length,
+      qualified: scoped.filter(record => record.status === "QUALIFIED").length,
+      statuses: count(scoped.map(record => record.status)),
+    }];
+  }));
   const perFamilyTarget = 25;
   return {
     total: items.length, repositories, stacks, families,
-    evidence: { replayed: Object.keys(qualifications).length, qualified, statuses },
+    evidence: { replayed: records.length, qualified, statuses, languages },
     milestones: MILESTONES.map(item => ({ ...item, progress: Number((items.length / item.target).toFixed(3)) })),
     gaps: {
       families: Object.entries(families).filter(([family, total]) => family !== "general" && total < perFamilyTarget).map(([family, total]) => ({ family, total, need: perFamilyTarget - total })),
@@ -75,6 +86,7 @@ export async function runLibraryCommand(args: string[]): Promise<number> {
     const stats = libraryStats(items, qualifications.records);
     if (values.json) { console.log(JSON.stringify(stats)); return 0; }
     console.log(`${stats.total} fixes from ${stats.repositories} repositories; ${stats.evidence.qualified}/${stats.evidence.replayed} replayed fixes qualified`);
+    console.log(`Replay qualification by language: ${Object.entries(stats.evidence.languages).map(([name, evidence]) => `${name} ${evidence.qualified}/${evidence.replayed}`).join(", ")}`);
     for (const milestone of stats.milestones) console.log(`  ${milestone.name}: ${Math.round(milestone.progress * 100)}% of ${milestone.target}`);
     console.log(`Stacks: ${Object.entries(stats.stacks).map(([key, value]) => `${key} ${value}`).join(", ")}`);
     console.log(`Families: ${Object.entries(stats.families).map(([key, value]) => `${key} ${value}`).join(", ")}`);
