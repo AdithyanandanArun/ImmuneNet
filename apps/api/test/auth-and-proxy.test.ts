@@ -202,7 +202,7 @@ test("self-serve auth, token revocation, hosted SIE proxy, migrations and teleme
     const encoded = await fetch(base + "/api/v1/sie/v1/encode/model/name", { method: "POST", headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/msgpack", accept: "application/msgpack" }, body: binary });
     assert.equal(encoded.status, 200); assert.equal(sieType, "application/msgpack"); assert.deepEqual(sieBody, binary); assert.equal(sieAuth, "Bearer mock-upstream-key");
     const timing = encoded.headers.get("server-timing") ?? "";
-    assert.match(timing, /auth;dur=/); assert.match(timing, /upstream;dur=/); assert.match(timing, /total;dur=/);
+    assert.match(timing, /auth;dur=/); assert.match(timing, /sie;dur=/); assert.match(timing, /cache;desc=miss/); assert.match(timing, /total;dur=/);
     assert.equal(encoded.headers.get("x-immunenet-sie-cache"), "MISS");
     const encodeUpstreamCalls = sieRequests;
     const encodedCached = await fetch(base + "/api/v1/sie/v1/encode/model/name", { method: "POST", headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/msgpack", accept: "application/msgpack" }, body: binary });
