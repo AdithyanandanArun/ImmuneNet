@@ -92,7 +92,7 @@ The earlier December 5, 2026 pilot (before adaptive reranking, compact top-1 res
 ### Where lookup time goes
 
 - **Adaptive L0–L3 lookup.** Exact normalized symptom hits resolve at L0 without remote inference; confident L1/L2 dense+FTS5 hits skip L3 cross-encoder reranking automatically (e.g., `p-queue` matched at similarity `0.845` with `rerankScore: null`), and ambiguous shortlists cap reranking at the top 5 candidates after applicability filtering.
-- **Hosted SIE proxy instrumentation & caching.** `apps/api/src/sie-proxy.ts` and `/api/v1/fixes` emit `Server-Timing` (`auth`, `body`, `upstream`, `db`, `total`) and Prometheus latency histograms, with a bounded 512-entry 10-minute LRU cache (`x-immunenet-sie-cache: HIT|MISS|BYPASS`) for deterministic `encode`/`score` responses.
+- **Hosted SIE proxy instrumentation & caching.** `apps/api/src/sie-proxy.ts` and the `/api/v1/fixes` route emit `Server-Timing` (`auth`, `db`, `sie`, `cache`, `total`, and `body` on SIE proxy responses) and Prometheus duration counters. Identical cacheable `encode`/`score` requests share one in-flight upstream call, and 200 responses up to 256 KiB are kept in a bounded 1,000-entry, 15-minute LRU cache (`x-immunenet-sie-cache: HIT|MISS|BYPASS`; disable with `IMMUNENET_SIE_CACHE=0`).
 - **Non-blocking local hits & optional feedback.** Local hits return immediately while team sync runs in the background, lookup timeouts fall back cleanly (`CONTINUE_WITHOUT_IMMUNENET`), and skipping `report_fix_outcome` on successful reuse eliminated the extra post-verification turn observed in the pre-upgrade pilot.
 
 ### Retrieval quality
@@ -101,16 +101,44 @@ The earlier December 5, 2026 pilot (before adaptive reranking, compact top-1 res
 - **Repository retrieval ablation.** Across four frozen repository pairs, including held-out Qyu, the reported chunk-level recall@5 and MRR were `0/4` and `0.092` for lexical search, `1/4` and `0.178` for dense search without reranking, and `2/4` and `0.263` for full SIE retrieval. The full arm took 8.5 s warm across all four pairs. [Ablation results](fixtures/evaluation/retrieval/README.md)
 - **Three-way file ranking.** Lexical search reached MRR `0.254` and recall@5 `3/4`. Full SIE reached MRR `0.327` and recall@5 `3/4` at 2.2 s warm per pair with zero frontier calls. The frontier-only agent scored MRR `1.000` on named public repositories and `0.350` on the anonymized control. [Comparison results](fixtures/evaluation/comparison/README.md)
 
+### Agent A/B and protection checks
+
+Agent benchmarks are in [`fixtures/evaluation/agent/`](fixtures/evaluation/agent/README.md). The fixtures are small and self-contained, with hidden tests, so they measure pass rate and guard behavior more than cost at scale.
+
+- **Codex A/B, Round 5** (36 trials, `results-patched-r5.json`; `gpt-6.2-sol`, low effort, three repeats per scenario). Hidden-test pass: ImmuneNet **18/18 (100%)** vs plain Codex **17/18 (94.4%)**. Known-fix and protected searches returned the expected fix **12/12**. The six unseen hard-negative searches returned no candidates, with **0 false-guidance incidents**. Nine deterministic patch previews were returned, and **3/3** forced post-score regressions were caught by `guard` in 787–911 ms. **No wall-time win is shown:** the paired ImmuneNet−plain median is **+1.90 s** (IQR −5.69 to +6.60 s, which spans zero). ImmuneNet also used more tokens (paired median +38,601) and more estimated cost on these fixtures. Larger repositories were not measured.
+- **Live Claude Haiku, four arms** (48 trials, `results-6arm-claude.json`; six scenarios × two reps per arm). Hidden pass: plain 10/12, web search 10/12, ImmuneNet 9/12, ImmuneNet + web fallback 9/12. That is too few trials to rank the arms. **The web-search arms were not exercised:** the web-search and fallback arms made **0** `WebSearch`/`WebFetch` calls, and Haiku often skipped `search_fixes` (ImmuneNet returned the expected fix in 5/8 known and protected trials, and the fallback arm in 3/8). Unseen searches returned no candidates. Every other arm used more tokens than plain Claude (paired medians +54k to +61k).
+- **0-token repeated check** (`results-repeated-check.json`). On a protected fixture with a lock file, a warm `immunenet guard` reuses cached passes (`CACHED_PASS`) with **0 frontier tokens**. Model endpoints pointed at a closed port and API keys were removed, so exit 0 on every rerun shows no response was needed. The warm median was **452 ms** (range 404–463 ms) against **2,350 ms** cold. A forced regression was caught (exit 1, `FAIL`, 2,442 ms) and the source was restored. **The committed run missed its under-400 ms warm target.** The machine was under load (load average about 14 on 16 cores), so these timings are noisy.
+
+### Library qualification
+
+`data/library-qualification.json` records replay results for **96** library fixes across Node.js, Python, and Go. **71 qualify:** Node.js **37/38**, Python **12/16**, Go **22/42**. A fix qualifies when its regression test fails on the parent revision and passes on the fixed one, all inside a `--network none` container. This covers the records in that file, not every fix in the public library. The 25 non-qualifying results are reported rather than counted:
+
+- **Environment failures (15):** Go 13, Python 1, Node.js 1.
+- **Test timeouts (2, Go)** and **no regression test (2, Go)**.
+- **`FIXED_FAILS` (4: Go 2, Python 2):** the regression test still fails after the fix.
+- **`NOT_REPRODUCED` (2: Go 1, Python 1):** the test passes on the parent revision, so the fix's behavior is not demonstrated.
+
+### Network effect
+
+[`fixtures/evaluation/network-effect/`](fixtures/evaluation/network-effect/README.md) checks whether a verified fix propagates to another repository. It covers one bug family, one origin, one peer, and one seed. It shows that the effect exists for this case, but it is not a rate estimate.
+
+- A peer that had never seen the bug received an advisory for the origin's fix after one sync. Its routine checks found the latent bug without a developer search. Advisory-focused exploration reached it in **8** runs, while a manual search with default operators needed **52** of 60. Its protection check went from `FAIL` before repair to `CACHED_PASS` after.
+- The verified outcome flowed back to the origin (`helpedCount` 1).
+- A repository with a similar symptom but no invalidation path had its transfer rejected with a recorded reason, and the fix was not retired. Its applicability confidence stayed at 0.86.
+- The healthy control received no network advisories. One of 270 community fixes (0.37%) matched it as `POSSIBLE`, a known precision weakness in `matchFixToRepository`.
+- The sync server is an in-memory loopback mock, not the PostgreSQL-backed API, and repair patches are scripted. Wall time is not the benefit: both paths took about 9.6 s.
+
 ## Repair, protect, and discover
 
 Fix memory answers "has this bug been solved before?". The commands below keep it solved, catch it before it ships, and find variants nobody has reported yet. All repository state lives in `.immunenet/` (commit `immunity.lock.json`; caches and snapshots are git-ignored).
 
 - **Repair with rollback.** `prepare_repair` snapshots the target files, optionally reproduces the failure first (and refuses if the check already passes), and returns the execution path, template guidance, earlier failed attempts, and the callers and protections a change can affect. `verify_repair` runs the regression command argv-only with secrets stripped and test files guarded against modification, rolls back on request, and asks for explicit approval before commits to shared branches. A pass caches the verified adapter, reports an evidence-backed outcome, and records a protection. `rollback_repair` restores the snapshot.
+- **Deterministic repair templates.** `packages/mcp/src/repair-templates.ts` holds eight versioned (`1.0.0`) templates for recurring failure shapes: invalid or negative HTTP timeouts, SSE CR/LF injection in `retry`, string `"false"` options coerced to `true`, prototype-key assignment, concurrent duplicate async work, queued work that ignores `AbortSignal`, leaked timers and listeners, and retry loops that continue after success. A template applies only when its precondition matches and marks the patched file with its id and version. The patch still has to pass the regression check.
 - **Repository immune memory.** Each protection pins a command, the files it watches, the environment hash, and its last evidence. Evidence hashes each watched file together with everything it imports, so unchanged code reuses cached passes at zero cost and a changed helper re-runs every protection that depends on it. `immunenet immunity push|pull` shares verified state across devices; pulled commands stay unresolved until `immunenet immunity approve <digest>`.
 - **Preemptive checks.** `preflight_change` (or `immunenet preflight --task "..."`) returns concise constraints from known failures before code is written, filtered to the repository's language. `immunenet guard` re-runs affected protections with exit codes 0 pass, 1 regression, 2 inconclusive, 3 invalid lock. `immunenet init --mcp --hooks` adds Claude Code preflight and post-edit guard hooks; `immunenet init --ci` writes a least-privilege GitHub Actions gate to make a required status check.
 - **Failure discovery.** `immunenet discover --scenario .immunenet/scenarios/<name>.mjs` explores timing, interleaving, latency inversion, cancellation, rejection, retry bursts, duplication and state transitions over the repository's own code in an isolated child process, guided by V8 coverage. Confirmed violations are minimized, emitted as standalone `node:test` files, and qualified against `--corrected <checkout>` before they become publishable derivatives. `--protect` registers them with `guard`; `--coordinate` shares the explored schedule ledger with teammates. [Fixture](fixtures/discovery/stale-cache/target/.immunenet/scenarios/cache.scenario.mjs)
 - **Collective learning.** `immunenet propagate --enable` opts a repository in; later runs match newly synced fixes against its language, dependencies, behavior and identifiers, and `--run` re-executes what they touch. `report_fix_outcome` records `not_applicable` transfers with a reason, which refines applicability without counting as a defect. `immunenet graph` (or MCP `immunity_graph`) links failure families to fixes, verified reuse, protections and discoveries.
-- **Library quality.** `immunenet library stats` reports corpus coverage and gaps. `immunenet library qualify --id <fixId>` replays the fix commit's regression tests on the parent and fixed revisions in a network-less container and records whether the fix reproduces.
+- **Library quality.** `immunenet library stats` reports corpus coverage and gaps. `immunenet library qualify --id <fixId>` replays the fix commit's regression tests on the parent and fixed revisions in a Docker container with `--network none` and records whether the fix reproduces. Node.js, Python, and Go are supported. Dependencies are prefetched on a bridge network first, then replayed offline. Results are summarized under [Library qualification](#library-qualification).
 
 ## Portable regression experiments
 
@@ -136,6 +164,8 @@ node --test apps/api/test/*.test.ts
 ```
 
 `npm run verify` typechecks, builds, and runs the workspace and marketplace suites with an isolated test home. The separate API integration suite needs Docker for disposable PostgreSQL. The December 5, 2026 check passed **319 workspace tests** and **22 API tests**. Use `npm exec --offline -- immunenet --help` to explore the local CLI or `npm run pack:cli` to build an installable tarball.
+
+A local-tarball acceptance run ([`scripts/acceptance/results/patched-tarball.md`](scripts/acceptance/results/patched-tarball.md)) passed **22/22** steps in about 105 s, including a pinned p-memoize clone. The steps cover the CLI, `init`, `preflight`, `guard`, `discover`, `graph`, `propagate`, `library stats`, and MCP save, search, repair, verify, protection-check, rollback, and retire.
 
 The GitHub Verify workflow also checks the API, worker, and runner isolation. Verified pushes to `main` trigger deployment of the API and marketplace to Render. Idle hosted services can add cold-start latency. [Verify workflow](.github/workflows/verify.yml) · [Regression check workflow](.github/workflows/immunenet-check.yml) · [Compose and operations](docs/operations/README.md) · [Render deployment](docs/operations/CLOUD_DEPLOY.md) · [Marketplace](apps/marketplace/README.md)
 
